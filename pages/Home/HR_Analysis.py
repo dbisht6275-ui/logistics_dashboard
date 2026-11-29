@@ -1450,7 +1450,9 @@ elif page=="Monthly Salary":
             if len(part):
                 ms_frames.append(part)
         except Exception as exc:
-            ms_errors.append(f"{c} · {p.strftime('%b %Y')}: {type(exc).__name__}: {exc}")
+            # Show only the database's own message (exc.orig), not the whole SQL text.
+            reason = str(getattr(exc, "orig", exc)).replace("\\n", " ")[:400]
+            ms_errors.append(f"{c} · {p.strftime('%b %Y')}: {reason}")
         ms_bar.progress(n / len(ms_jobs), text=f"Loading salary sheets... {n}/{len(ms_jobs)}")
     ms_bar.empty()
     if ms_errors:
