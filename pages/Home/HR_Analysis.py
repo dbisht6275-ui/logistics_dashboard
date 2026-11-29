@@ -334,6 +334,10 @@ MSAL_DEDUCTION_HEADS = {
     "PF": 7, "VPF": 11, "ESI": 9, "LWF": 35, "PROFTAX": 10, "LOAN": 34,
     "TDS": 36, "DCS": 37, "MISC": 38,
 }
+# ADV / MEDICLAIM are pending loan-advance balances (information only, not part of net salary).
+# They need EXECUTE permission on getpendingloanandadvance / getemployeependingoploanbalance.
+# Keep False until the DBA grants it; then set True.
+MSAL_INCLUDE_BALANCES = False
 MSAL_MEDICLAIM_HEADS = (23, 40)  # shown as MEDICALAIM, same as the procedure
 MSAL_EARN_COLS = list(MSAL_EARNING_HEADS)
 MSAL_DED_COLS = list(MSAL_DEDUCTION_HEADS) + ["MEDICALAIM"]
@@ -365,6 +369,11 @@ def build_monthly_sql(db):
         + [head(c, [i]) for c, i in MSAL_DEDUCTION_HEADS.items()]
         + [head("MEDICALAIM", MSAL_MEDICLAIM_HEADS)]
     )
+    if MSAL_INCLUDE_BALANCES:
+        balances = (f"{db}.dbo.getpendingloanandadvance(emp.employeeid,34,d.todt) AS ADV,\n"
+                    f"    {db}.dbo.getemployeependingoploanbalance(emp.employeeid,d.fromdt,d.todt,'4,23,40') AS MEDICLAIM,")
+    else:
+        balances = "CAST(0 AS numeric(12,2)) AS ADV,\n    CAST(0 AS numeric(12,2)) AS MEDICLAIM,"
     return f"""
 SELECT
     emp.employeeid AS EMPLOYEEID, b.stnname AS SHEET_BRANCH, b.state AS STATE, cm.stnname AS SHEET_ZONE,
@@ -380,8 +389,7 @@ SELECT
     sh.paiddays                    AS PAIDDAYS,
     ISNULL(arrear.arreardays,0)    AS ARREARDAYS,
     {heads},
-    {db}.dbo.getpendingloanandadvance(emp.employeeid,34,d.todt) AS ADV,
-    {db}.dbo.getemployeependingoploanbalance(emp.employeeid,d.fromdt,d.todt,'4,23,40') AS MEDICLAIM,
+    {balances}
     CASE WHEN emp.dateofleaving BETWEEN d.fromdt AND d.todt THEN emp.dateofleaving END AS DOL,
     sh.hold AS HOLDSALARY
 FROM {db}.dbo.employeemast emp
