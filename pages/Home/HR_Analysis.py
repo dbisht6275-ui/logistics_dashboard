@@ -336,8 +336,9 @@ MSAL_DEDUCTION_HEADS = {
 }
 # ADV / MEDICLAIM are pending loan-advance balances (information only, not part of net salary).
 # They need EXECUTE permission on getpendingloanandadvance / getemployeependingoploanbalance.
-# Keep False until the DBA grants it; then set True.
-MSAL_INCLUDE_BALANCES = False
+# True = same as the latest salary-sheet query (ADV + MEDICLAIM calculated).
+# If the SQL login lacks EXECUTE permission, load_monthly_salary() falls back to 0 automatically.
+MSAL_INCLUDE_BALANCES = True
 MSAL_MEDICLAIM_HEADS = (23, 40)  # shown as MEDICALAIM, same as the procedure
 MSAL_EARN_COLS = list(MSAL_EARNING_HEADS)
 MSAL_DED_COLS = list(MSAL_DEDUCTION_HEADS) + ["MEDICALAIM"]
@@ -356,8 +357,10 @@ MSAL_DED_GROUPS = {
 }
 
 
-def build_monthly_sql(db):
+def build_monthly_sql(db, include_balances=None):
     """Salary-sheet query for one company database. `db` comes from COMPANY_DBS only."""
+    if include_balances is None:
+        include_balances = MSAL_INCLUDE_BALANCES
     fn = f"{db}.dbo.getemployeemonthlyamount"
 
     def head(alias, ids):
@@ -369,7 +372,7 @@ def build_monthly_sql(db):
         + [head(c, [i]) for c, i in MSAL_DEDUCTION_HEADS.items()]
         + [head("MEDICALAIM", MSAL_MEDICLAIM_HEADS)]
     )
-    if MSAL_INCLUDE_BALANCES:
+    if include_balances:
         balances = (f"{db}.dbo.getpendingloanandadvance(emp.employeeid,34,d.todt) AS ADV,\n"
                     f"    {db}.dbo.getemployeependingoploanbalance(emp.employeeid,d.fromdt,d.todt,'4,23,40') AS MEDICLAIM,")
     else:
@@ -416,9 +419,17 @@ WHERE sh.salarymonth = :month
 # One company + one month per call, so every result is cached separately (1 hour).
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_monthly_salary(company, year, month):
-    sql = text(build_monthly_sql(COMPANY_DBS[company]))
-    with get_hr_engine().connect() as con:
-        df = pd.read_sql_query(sql, con, params={"month": int(month), "year": str(year)})
+    params = {"month": int(month), "year": str(year)}
+    db = COMPANY_DBS[company]
+    try:
+        with get_hr_engine().connect() as con:
+            df = pd.read_sql_query(text(build_monthly_sql(db)), con, params=params)
+    except Exception:
+        if not MSAL_INCLUDE_BALANCES:
+            raise
+        # Most likely no EXECUTE permission on the ADV / MEDICLAIM functions: retry without them.
+        with get_hr_engine().connect() as con:
+            df = pd.read_sql_query(text(build_monthly_sql(db, include_balances=False)), con, params=params)
     df.columns = [str(c).upper() for c in df.columns]
     df.insert(0, "COMPANY", company)
     df.insert(1, "SALARY_MONTH", pd.Timestamp(int(year), int(month), 1))
