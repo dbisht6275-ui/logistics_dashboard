@@ -940,7 +940,6 @@ else:
     # Defense-in-depth: never expose live employee usage to non-admin roles.
     allowed_menu = [item for item in allowed_menu if item != "📊 Usage Analytics"]
 
-st.sidebar.caption(f"DEBUG role={role!r} | menu={allowed_menu}")
 # Only keep report entries this role is allowed to see, in every department folder
 REPORTS_VISIBLE = {
     department: {
@@ -1234,7 +1233,6 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-st.error(f"TEST v2 | role={role!r} | menu={allowed_menu}")
 # Live usage heartbeat / page-open tracking (memory only)
 # ==========================================================
 if menu == "📄 Reports" and st.session_state.get("selected_report"):
