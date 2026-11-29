@@ -929,8 +929,7 @@ if role.lower() == "admin" and "👥 HR Analysis" not in allowed_menu:
 # User Management must always be available to admin (prevents admin lock-out
 # if the saved permissions ever lose this entry).
 if role.lower() == "admin" and "🛠️ User Management" not in allowed_menu:
-    allowed_menu.append("🛠️ User Management")
-
+     allowed_menu.insert(1, "🛠️ User Management")
 # Usage Analytics is a system/admin page and does not require a database permission row.
 if role.lower() == "admin":
     if "📊 Usage Analytics" not in allowed_menu:
