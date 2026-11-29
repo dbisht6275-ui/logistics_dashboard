@@ -1234,7 +1234,7 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-
+st.sidebar.error(f"TEST v2 | role={role!r} | menu={allowed_menu}")
 # ==========================================================
 # Live usage heartbeat / page-open tracking (memory only)
 # ==========================================================
