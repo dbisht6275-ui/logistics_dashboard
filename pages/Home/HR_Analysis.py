@@ -1450,8 +1450,12 @@ elif page=="Monthly Salary":
             if len(part):
                 ms_frames.append(part)
         except Exception as exc:
-            # Show only the database's own message (exc.orig), not the whole SQL text.
-            reason = str(getattr(exc, "orig", exc)).replace("\\n", " ")[:400]
+            # pandas/SQLAlchemy wrap the real DB error together with the whole SQL text.
+            # Walk to the innermost cause so only the database's own message is shown.
+            root = exc
+            while root.__cause__ is not None or (root.__context__ is not None and not root.__suppress_context__):
+                root = root.__cause__ or root.__context__
+            reason = " ".join(str(root).split())[:400]
             ms_errors.append(f"{c} · {p.strftime('%b %Y')}: {reason}")
         ms_bar.progress(n / len(ms_jobs), text=f"Loading salary sheets... {n}/{len(ms_jobs)}")
     ms_bar.empty()
