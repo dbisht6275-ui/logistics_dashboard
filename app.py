@@ -927,15 +927,20 @@ if role.lower() == "admin" and "👥 HR Analysis" not in allowed_menu:
     hr_position = allowed_menu.index("🚚 Bidding Analysis") + 1 if "🚚 Bidding Analysis" in allowed_menu else len(allowed_menu)
     allowed_menu.insert(hr_position, "👥 HR Analysis")
 
+# User Management must always be available to admin (prevents admin lock-out
+# if the saved permissions ever lose this entry).
+if role.lower() == "admin" and "🛠️ User Management" not in allowed_menu:
+    allowed_menu.append("🛠️ User Management")
+
 # Usage Analytics is a system/admin page and does not require a database permission row.
-if role.lower() == "admin" and "📊 Usage Analytics" not in allowed_menu:
-    analytics_position = allowed_menu.index("🛠️ User Management") \
-        if "🛠️ User Management" in allowed_menu else len(allowed_menu)
-    allowed_menu.insert(analytics_position, "📊 Usage Analytics")
+if role.lower() == "admin":
+    if "📊 Usage Analytics" not in allowed_menu:
+        analytics_position = allowed_menu.index("🛠️ User Management") \
+            if "🛠️ User Management" in allowed_menu else len(allowed_menu)
+        allowed_menu.insert(analytics_position, "📊 Usage Analytics")
 else:
     # Defense-in-depth: never expose live employee usage to non-admin roles.
     allowed_menu = [item for item in allowed_menu if item != "📊 Usage Analytics"]
-
 # Only keep report entries this role is allowed to see, in every department folder
 REPORTS_VISIBLE = {
     department: {
