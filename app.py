@@ -940,6 +940,8 @@ if role.lower() == "admin":
 else:
     # Defense-in-depth: never expose live employee usage to non-admin roles.
     allowed_menu = [item for item in allowed_menu if item != "📊 Usage Analytics"]
+
+st.sidebar.caption(f"DEBUG role={role!r} | menu={allowed_menu}")
 # Only keep report entries this role is allowed to see, in every department folder
 REPORTS_VISIBLE = {
     department: {
