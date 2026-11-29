@@ -33,7 +33,6 @@ from pages.IT.BookingWeightSummaryTurnover import show_booking_weight_summary_tu
 from pages.Accounts.GrCostingHeadWise import show_GrCostingHeadWise
 from pages.Admin.user_management import show_UserManagement
 
-
 st.set_page_config(
     page_title="Sugam Dashboard",
     layout="wide",
