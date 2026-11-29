@@ -337,7 +337,7 @@ MSAL_DEDUCTION_HEADS = {
 # ADV / MEDICLAIM are pending loan-advance balances (information only, not part of net salary).
 # They need EXECUTE permission on getpendingloanandadvance / getemployeependingoploanbalance.
 # Keep False until the DBA grants it; then set True.
-MSAL_INCLUDE_BALANCES = Ture
+MSAL_INCLUDE_BALANCES = False
 MSAL_MEDICLAIM_HEADS = (23, 40)  # shown as MEDICALAIM, same as the procedure
 MSAL_EARN_COLS = list(MSAL_EARNING_HEADS)
 MSAL_DED_COLS = list(MSAL_DEDUCTION_HEADS) + ["MEDICALAIM"]
