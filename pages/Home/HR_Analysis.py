@@ -105,6 +105,66 @@ FROM greentransknm..VIEWEMPLOYEESALARYDETAIL S
 LEFT JOIN DESIGNATIONMAST DESG ON DESG.DESIGNATIONID = S.DESIGNATIONID
 """
 
+# ---------------------------------------------------------------------------
+# Monthly processed salary (SALARYDETAIL x SALARYHEADMAST), one row per
+# employee per salary month, one column per salary head. Earnings come from
+# EAMOUNT and deductions from DAMOUNT. Same head IDs are used in every company DB.
+# ---------------------------------------------------------------------------
+COMPANY_DBS = (
+    ("SUGAM PARIVAHAN", "GREENTRANSSUGAMPARIVAHAN"),
+    ("SUGAM EXPRESS", "GREENTRANSSUGAMEXPRESS"),
+    ("SUGAM SUPPLY CHAIN", "GREENTRANSSUPPLYCHAIN"),
+    ("KNM TRANS", "greentransknm"),
+)
+EARNING_HEAD_COLUMNS = (
+    (1, "BASIC SALARY"), (2, "RETENTION BONUS"), (4, "MED. ALLW."), (5, "TRPT. ALLW."),
+    (6, "STAFF WELFARE"), (13, "LEAVE ENCASHMENT"), (14, "ROOM RENT"), (15, "EX-GRATIA"),
+    (16, "CHA"), (18, "HRA"), (26, "CONVEYANCE"), (28, "DEPUTATION ALLOWANCE"),
+    (29, "BASIC ARREAR"), (30, "HRA ARREAR"), (31, "TA ARREAR"), (32, "CHA ARREAR"),
+    (33, "MEDICAL ARREAR"), (41, "MISC EARNING"), (43, "FOODING ALLOWANCE"), (44, "SP"),
+    (45, "HRF"), (46, "PLI"), (47, "EMPLOYEE MEDICAL"), (48, "SPECIAL BONUS"),
+    (49, "STATUTARY BONUS"), (50, "ADMIN CHARGES FOR PF. ACCT 2"), (51, "EDLI"),
+    (52, "RETENTION INCENTIVE"), (53, "BONUS"), (54, "EMPLOYER MEDICAL"),
+    (55, "DRIVER ALLOWANCE"), (56, "SPECIAL ALLOWNCES"), (57, "SA ARREAR"),
+    (58, "LONG TERM INCENTIVE PLAN"),
+)
+DEDUCTION_HEAD_COLUMNS = (
+    (7, "EMPLOYEE PF"), (9, "EMPLOYEE ESI"), (10, "PROF.TAX"), (11, "VPF (EXTRA PF)"),
+    (23, "MEDICAL PREMIUM CONTRIBUTION"), (34, "LOAN & ADVANCE"), (35, "LWF"), (36, "TDS"),
+    (37, "DCS"), (38, "MISC DEDUCTION"), (42, "PF ARREAR"), (59, "RELIEF FUND DEDUCTION"),
+)
+EARNING_COLUMN_NAMES = [n for _, n in EARNING_HEAD_COLUMNS]
+DEDUCTION_COLUMN_NAMES = [n for _, n in DEDUCTION_HEAD_COLUMNS]
+MONTHLY_TOTAL_COLUMNS = ["TOTAL EARNING", "TOTAL DEDUCTION", "NET SALARY"]
+
+
+def build_monthly_salary_sql():
+    def head_sum(head_id, name, amount_col):
+        return f"    SUM(CASE WHEN sd.salaryheadid = {head_id} THEN sd.{amount_col} ELSE 0 END) AS [{name}]"
+
+    selects = []
+    for company, db in COMPANY_DBS:
+        earnings = ",\n".join(head_sum(i, n, "eamount") for i, n in EARNING_HEAD_COLUMNS)
+        deductions = ",\n".join(head_sum(i, n, "damount") for i, n in DEDUCTION_HEAD_COLUMNS)
+        selects.append(f"""
+SELECT
+    '{company}' AS COMPANY, sd.employeeid AS EMPLOYEEID,
+    sd.salarymonth AS SALARYMONTH, sd.salaryyear AS SALARYYEAR,
+{earnings},
+    SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END) AS [TOTAL EARNING],
+{deductions},
+    SUM(CASE WHEN shm.earningdeduction = 'D' THEN sd.damount ELSE 0 END) AS [TOTAL DEDUCTION],
+    SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END)
+  - SUM(CASE WHEN shm.earningdeduction = 'D' THEN sd.damount ELSE 0 END) AS [NET SALARY]
+FROM {db}..salarydetail sd
+INNER JOIN {db}..salaryheadmast shm ON shm.salaryheadid = sd.salaryheadid
+GROUP BY sd.employeeid, sd.salarymonth, sd.salaryyear""")
+    return "\nUNION ALL\n".join(selects)
+
+
+MONTHLY_SALARY_SQL = build_monthly_salary_sql()
+
+
 # Employee IDs can repeat across databases; never join or group on ID alone.
 EMPLOYEE_KEYS = ["COMPANY", "EMPLOYEEID"]
 COMPANY_OPTIONS = (
@@ -150,6 +210,31 @@ def load_data():
     # Keep salary rows only for company/employee pairs returned by that query.
     salary = salary.loc[employee_key_mask(salary, emps)].copy()
     return emps, salary
+
+
+# Monthly salary is loaded only when the Monthly Salary page is opened, then cached.
+@st.cache_data(ttl=3600, show_spinner="Loading monthly salary...")
+def load_monthly_salary():
+    engine = get_hr_engine()
+    with engine.connect() as con:
+        return pd.read_sql_query(text(MONTHLY_SALARY_SQL), con)
+
+
+def prepare_monthly_salary(df):
+    """Clean types and add a real month date (SALARY_PERIOD) for sorting/filtering."""
+    x = df.copy()
+    x["EMPLOYEEID"] = x["EMPLOYEEID"].astype(str).str.strip()
+    amount_cols = EARNING_COLUMN_NAMES + DEDUCTION_COLUMN_NAMES + MONTHLY_TOTAL_COLUMNS
+    x[amount_cols] = x[amount_cols].apply(pd.to_numeric, errors="coerce").fillna(0)
+    year = pd.to_numeric(x["SALARYYEAR"], errors="coerce")
+    month = pd.to_numeric(x["SALARYMONTH"], errors="coerce")
+    if month.isna().all():  # month stored as a name such as "APR" or "April"
+        text_month = x["SALARYMONTH"].astype(str).str.strip()
+        month = pd.to_datetime(text_month, format="%B", errors="coerce").dt.month
+        month = month.fillna(pd.to_datetime(text_month, format="%b", errors="coerce").dt.month)
+    x["SALARY_PERIOD"] = pd.to_datetime(dict(year=year, month=month, day=1), errors="coerce")
+    x["SALARY_MONTH_LABEL"] = x["SALARY_PERIOD"].dt.strftime("%b %Y")
+    return x
 
 
 def dt(series):
@@ -314,169 +399,6 @@ def gross_salary_history(salary):
     return pd.DataFrame(rows)
 
 
-# ---------------- Month-wise salary (processed salary sheet) ----------------
-# Same logic as stored procedure greentransweb_salarysheet, run once per company DB and month.
-# Rights check is skipped. Totals (earned gross, deductions, net) are calculated in pandas
-# and rounded like SQL ROUND(). Company/employee-code exclusions come from EMPLOYEE_SQL
-# (rows are filtered with employee_key_mask), so they are maintained in one place only.
-COMPANY_DBS = {
-    "SUGAM PARIVAHAN": "GREENTRANSSUGAMPARIVAHAN",
-    "SUGAM EXPRESS": "GREENTRANSSUGAMEXPRESS",
-    "SUGAM SUPPLY CHAIN": "GREENTRANSSUPPLYCHAIN",
-    "KNM TRANS": "greentransknm",
-}
-MSAL_EARNING_HEADS = {
-    "BASICSALARY": 1, "BASIC_ARR": 29, "HRA": 18, "HRA_ARR": 30, "TA": 5, "TA_ARR": 31,
-    "CHA": 16, "CHA_ARR": 32, "MEDICAL": 4, "MEDICAL_ARR": 33, "SPSALARY": 56,
-    "SPSALARY_ARR": 57, "EXGRATIA": 15, "MISCEARNING": 41,
-}
-MSAL_DEDUCTION_HEADS = {
-    "PF": 7, "VPF": 11, "ESI": 9, "LWF": 35, "PROFTAX": 10, "LOAN": 34,
-    "TDS": 36, "DCS": 37, "MISC": 38,
-}
-# ADV / MEDICLAIM are pending loan-advance balances (information only, not part of net salary).
-# They need EXECUTE permission on getpendingloanandadvance / getemployeependingoploanbalance.
-# True = same as the latest salary-sheet query (ADV + MEDICLAIM calculated).
-# If the SQL login lacks EXECUTE permission, load_monthly_salary() falls back to 0 automatically.
-MSAL_INCLUDE_BALANCES = True
-MSAL_MEDICLAIM_HEADS = (23, 40)  # shown as MEDICALAIM, same as the procedure
-MSAL_EARN_COLS = list(MSAL_EARNING_HEADS)
-MSAL_DED_COLS = list(MSAL_DEDUCTION_HEADS) + ["MEDICALAIM"]
-MSAL_ARREAR_COLS = [c for c in MSAL_EARN_COLS if c.endswith("_ARR")]
-MSAL_NUMERIC = (["BASICRATE", "HRARATE", "TARATE", "CHARATE", "MEDICALRATE", "SPECIALALLOWANCE",
-                 "GROSS", "LOP", "PAIDDAYS", "ARREARDAYS", "ADV", "MEDICLAIM"]
-                + MSAL_EARN_COLS + MSAL_DED_COLS)
-MSAL_EARN_GROUPS = {
-    "Basic": ["BASICSALARY"], "HRA": ["HRA"], "Transport (TA)": ["TA"], "CHA": ["CHA"],
-    "Medical": ["MEDICAL"], "Special": ["SPSALARY"], "Ex-gratia": ["EXGRATIA"],
-    "Misc Earning": ["MISCEARNING"], "Arrears": MSAL_ARREAR_COLS,
-}
-MSAL_DED_GROUPS = {
-    "PF": ["PF"], "VPF": ["VPF"], "ESI": ["ESI"], "LWF": ["LWF"], "Prof. Tax": ["PROFTAX"],
-    "Loan": ["LOAN"], "Medical Claim": ["MEDICALAIM"], "TDS": ["TDS"], "DCS": ["DCS"], "Misc": ["MISC"],
-}
-
-
-def build_monthly_sql(db, include_balances=None):
-    """Salary-sheet query for one company database. `db` comes from COMPANY_DBS only."""
-    if include_balances is None:
-        include_balances = MSAL_INCLUDE_BALANCES
-    fn = f"{db}.dbo.getemployeemonthlyamount"
-
-    def head(alias, ids):
-        expr = " + ".join(f"{fn}(emp.employeeid,:month,:year,{i})" for i in ids)
-        return f"{expr} AS {alias}"
-
-    heads = ",\n    ".join(
-        [head(c, [i]) for c, i in MSAL_EARNING_HEADS.items()]
-        + [head(c, [i]) for c, i in MSAL_DEDUCTION_HEADS.items()]
-        + [head("MEDICALAIM", MSAL_MEDICLAIM_HEADS)]
-    )
-    if include_balances:
-        balances = (f"{db}.dbo.getpendingloanandadvance(emp.employeeid,34,d.todt) AS ADV,\n"
-                    f"    {db}.dbo.getemployeependingoploanbalance(emp.employeeid,d.fromdt,d.todt,'4,23,40') AS MEDICLAIM,")
-    else:
-        balances = "CAST(0 AS numeric(12,2)) AS ADV,\n    CAST(0 AS numeric(12,2)) AS MEDICLAIM,"
-    return f"""
-SELECT
-    emp.employeeid AS EMPLOYEEID, b.stnname AS SHEET_BRANCH, b.state AS STATE, cm.stnname AS SHEET_ZONE,
-    emp.empcode AS EMPCODE, emp.empname AS EMPNAME, emp.gender AS GENDER, emp.doj AS DOJ,
-    ISNULL(gs.basic,0)             AS BASICRATE,
-    ISNULL(gs.hra,0)               AS HRARATE,
-    ISNULL(gs.ta,0)                AS TARATE,
-    ISNULL(gs.cha,0)               AS CHARATE,
-    ISNULL(gs.medical,0)           AS MEDICALRATE,
-    ISNULL(gs.specaialallowance,0) AS SPECIALALLOWANCE,
-    ISNULL(gs.gross,0)             AS GROSS,
-    f.lopavailed                   AS LOP,
-    sh.paiddays                    AS PAIDDAYS,
-    ISNULL(arrear.arreardays,0)    AS ARREARDAYS,
-    {heads},
-    {balances}
-    CASE WHEN emp.dateofleaving BETWEEN d.fromdt AND d.todt THEN emp.dateofleaving END AS DOL,
-    sh.hold AS HOLDSALARY
-FROM {db}.dbo.employeemast emp
-CROSS APPLY (SELECT {db}.dbo.salaryfromdt(:month,:year) AS fromdt,
-                    {db}.dbo.salarytodt(:month,:year)   AS todt,
-                    {db}.dbo.companyid()                AS companyid) d
-INNER JOIN {db}.dbo.stationmast b   ON b.stncode  = emp.branchcode
-INNER JOIN {db}.dbo.stationmast cm  ON cm.stncode = b.controlcode
-INNER JOIN {db}.dbo.salaryhead  sh  ON sh.employeeid = emp.employeeid
-LEFT  JOIN {db}.dbo.divisionmast dm ON dm.divisionid = emp.divisionid
-OUTER APPLY (SELECT * FROM {db}.dbo.getemployeegrossearning_nv(emp.employeeid,d.todt)) gs
-OUTER APPLY (SELECT * FROM {db}.dbo.greentransweb_showemployeeleaves(emp.employeeid,d.fromdt,d.todt)) f
-OUTER APPLY (SELECT TOP 1 arreardays FROM {db}.dbo.salaryadvicehead
-             WHERE employeeid = emp.employeeid
-               AND salarymonth = :month AND salaryyear = :year
-               AND cancel <> 'Y' AND advicetype = 'A') arrear
-WHERE sh.salarymonth = :month
-  AND sh.salaryyear  = :year
-  AND ISNULL(dm.companyid, d.companyid) = d.companyid
-  AND (emp.dateofleaving IS NULL OR emp.dateofleaving > d.fromdt)
-"""
-
-
-# One company + one month per call, so every result is cached separately (1 hour).
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_monthly_salary(company, year, month):
-    params = {"month": int(month), "year": str(year)}
-    db = COMPANY_DBS[company]
-    try:
-        with get_hr_engine().connect() as con:
-            df = pd.read_sql_query(text(build_monthly_sql(db)), con, params=params)
-    except Exception:
-        if not MSAL_INCLUDE_BALANCES:
-            raise
-        # Most likely no EXECUTE permission on the ADV / MEDICLAIM functions: retry without them.
-        with get_hr_engine().connect() as con:
-            df = pd.read_sql_query(text(build_monthly_sql(db, include_balances=False)), con, params=params)
-    df.columns = [str(c).upper() for c in df.columns]
-    df.insert(0, "COMPANY", company)
-    df.insert(1, "SALARY_MONTH", pd.Timestamp(int(year), int(month), 1))
-    return df
-
-
-def msal_round(values):
-    """SQL ROUND(x, 0): halves round away from zero (numpy round() would use banker's rounding)."""
-    v = pd.to_numeric(values, errors="coerce").fillna(0).to_numpy(dtype=float)
-    return np.sign(v) * np.floor(np.abs(v) + 0.5)
-
-
-def prepare_monthly(df):
-    x = df.copy()
-    for col in MSAL_NUMERIC:
-        x[col] = pd.to_numeric(x[col], errors="coerce").fillna(0)
-    x["DOJ"] = pd.to_datetime(x["DOJ"], errors="coerce").dt.normalize()
-    x["DOL"] = pd.to_datetime(x["DOL"], errors="coerce").dt.normalize()
-    earn = x[MSAL_EARN_COLS].sum(axis=1)
-    ded = x[MSAL_DED_COLS].sum(axis=1)
-    hold = x["HOLDSALARY"].fillna("N").astype(str).str.strip().str.upper().eq("Y")
-    net = msal_round(earn - ded)
-    x["ON_HOLD"] = hold
-    x["EARNEDGROSS"] = msal_round(earn)
-    x["TOTALDEDUCTION"] = msal_round(ded)
-    x["NETSALARY"] = np.where(hold, 0.0, net)
-    x["NET_ON_HOLD"] = np.where(hold, net, 0.0)
-    x["LOPSALARY"] = x["GROSS"] - x["EARNEDGROSS"]  # same formula as the salary sheet
-    x["ARREAR_AMOUNT"] = x[MSAL_ARREAR_COLS].sum(axis=1)
-    month = x["SALARY_MONTH"].dt.to_period("M")
-    x["JOINED_IN_MONTH"] = x["DOJ"].dt.to_period("M").eq(month)
-    x["LEFT_IN_MONTH"] = x["DOL"].notna()
-    return x
-
-
-def msal_plot(fig, height=320, money_axis=True):
-    """Plain chart layout (no automatic value labels), used for stacked/multi-series charts."""
-    fig.update_layout(template="plotly_white", height=height, margin=dict(l=22, r=20, t=40, b=45),
-                      font=dict(family="Arial", size=11, color="#38506b"),
-                      paper_bgcolor="white", plot_bgcolor="white",
-                      legend=dict(orientation="h", y=1.02, x=0, xanchor="left", yanchor="bottom", title_text=""),
-                      xaxis_title=None, yaxis_title="₹ Lakh" if money_axis else None)
-    fig.update_xaxes(showgrid=False, zeroline=False)
-    fig.update_yaxes(gridcolor="#edf2f7", zeroline=False)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-
-
 def employee_filtered(df, zones, branches, departments, genders, companies=None):
     for col, chosen in [("COMPANY", companies), ("ZONE", zones), ("BRANCH", branches),
                         ("DEPARTMENT", departments), ("GENDER", genders)]:
@@ -494,7 +416,7 @@ DISPLAY_COLUMNS = {
     "DATEOFLEAVING": "Last Working Date", "STATUS": "Employee Status",
     "ACTIVE_HEADCOUNT": "Active Employee",
     "GROSS_SALARY": "Monthly Gross Salary", "HAS_CURRENT_STRUCTURE": "Salary Details Available",
-    "FROMDT": "Salary Start Date", "TODT": "Salary End Date",
+    "SALARY_MONTH_LABEL": "Salary Month", "FROMDT": "Salary Start Date", "TODT": "Salary End Date",
     "INCREASE_AMOUNT": "Salary Change (Amount)", "INCREASE_PERCENT": "Salary Change (%)",
     "PREVIOUS_EMPCODE": "Previous Employee Code", "PREVIOUS_DOJ": "Previous Joining Date",
     "PREVIOUS_LWD": "Previous Last Working Date", "DAYS_BETWEEN": "Days Between Jobs",
@@ -1432,255 +1354,99 @@ elif page=="Gratuity Analysis":
             file_name="sugam_gratuity_analysis.csv",mime="text/csv",key="hr_gratuity_download")
 
 elif page=="Monthly Salary":
-    st.markdown('<div class="hr-section-header">Month-wise Salary Insights</div>', unsafe_allow_html=True)
-    st.caption("Based on processed salary sheets (same logic as the salary-sheet procedure). "
-               "Company / Zone / Branch / Department / Gender filters above apply here too.")
-    ms_end = pd.Timestamp(asof).to_period("M")
-    ms_options = [ms_end - i for i in range(23, -1, -1)]
-    ms_fc = st.columns([1, 1, 2.6], gap="small")
-    ms_from = ms_fc[0].selectbox("From month", ms_options, index=18,
-                                 format_func=lambda p: p.strftime("%b %Y"), key="hr_msal_from")
-    ms_to = ms_fc[1].selectbox("To month", ms_options, index=23,
-                               format_func=lambda p: p.strftime("%b %Y"), key="hr_msal_to")
-    ms_periods = [p for p in ms_options if ms_from <= p <= ms_to]
-    if not ms_periods:
-        st.warning("'From month' must be on or before 'To month'.")
-        st.stop()
-    if len(ms_periods) > 12:
-        st.warning("Please select at most 12 months at a time.")
-        st.stop()
-
-    # Load only the selected months and companies; each company-month is cached for 1 hour.
-    ms_companies = list(companies) if companies else list(COMPANY_OPTIONS)
-    ms_jobs = [(c, p) for p in ms_periods for c in ms_companies]
-    ms_frames, ms_errors = [], []
-    ms_bar = st.progress(0.0, text="Loading salary sheets...")
-    for n, (c, p) in enumerate(ms_jobs, 1):
-        try:
-            part = load_monthly_salary(c, p.year, p.month)
-            if len(part):
-                ms_frames.append(part)
-        except Exception as exc:
-            # pandas/SQLAlchemy wrap the real DB error together with the whole SQL text.
-            # Walk to the innermost cause so only the database's own message is shown.
-            root = exc
-            while root.__cause__ is not None or (root.__context__ is not None and not root.__suppress_context__):
-                root = root.__cause__ or root.__context__
-            reason = " ".join(str(root).split())[:400]
-            ms_errors.append(f"{c} · {p.strftime('%b %Y')}: {reason}")
-        ms_bar.progress(n / len(ms_jobs), text=f"Loading salary sheets... {n}/{len(ms_jobs)}")
-    ms_bar.empty()
-    if ms_errors:
-        st.warning(f"{len(ms_errors)} company-month(s) could not be loaded. Totals below exclude them.")
+    try:
+        monthly_raw = load_monthly_salary()
+    except Exception as exc:
+        st.error("Monthly salary data load nahi ho raha. SALARYDETAIL / SALARYHEADMAST tables aur SELECT permissions check karein.")
         with st.expander("Technical error"):
-            st.code("\n".join(ms_errors))
-    if not ms_frames:
-        st.info("No processed salary found for the selected months.")
+            st.code(f"{type(exc).__name__}: {exc}")
         st.stop()
 
-    ms = prepare_monthly(pd.concat(ms_frames, ignore_index=True))
-    ms = ms.loc[employee_key_mask(ms, emp)].copy()  # applies every dashboard filter
-    ms = ms.merge(emp[EMPLOYEE_KEYS + ["ZONE", "BRANCH", "DEPARTMENT"]].drop_duplicates(EMPLOYEE_KEYS),
-                  on=EMPLOYEE_KEYS, how="left")
-    for col in ["ZONE", "BRANCH", "DEPARTMENT"]:
-        ms[col] = ms[col].fillna("Unknown").astype(str)
-    if ms.empty:
-        st.info("No salary records match the selected filters.")
-        st.stop()
-    ms["MONTH"] = ms.SALARY_MONTH.dt.strftime("%b %Y")
+    monthly = prepare_monthly_salary(monthly_raw)
+    emp_keys = emp[EMPLOYEE_KEYS + ["EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT"]].copy()
+    emp_keys["EMPLOYEEID"] = emp_keys["EMPLOYEEID"].astype(str).str.strip()
+    emp_keys = emp_keys.drop_duplicates(EMPLOYEE_KEYS)
+    # Inner merge keeps only employees allowed by EMPLOYEE_SQL and the dashboard filters.
+    monthly = monthly.merge(emp_keys, on=EMPLOYEE_KEYS, how="inner")
+    monthly = monthly.loc[monthly.SALARY_PERIOD.notna()].copy()
 
-    monthly = ms.groupby("SALARY_MONTH").agg(
-        EMPLOYEES=("EMPLOYEEID", "size"), GROSS=("GROSS", "sum"), EARNEDGROSS=("EARNEDGROSS", "sum"),
-        TOTALDEDUCTION=("TOTALDEDUCTION", "sum"), NETSALARY=("NETSALARY", "sum"),
-        LOPSALARY=("LOPSALARY", "sum"), ARREAR_AMOUNT=("ARREAR_AMOUNT", "sum"),
-        HOLD_COUNT=("ON_HOLD", "sum"), NET_ON_HOLD=("NET_ON_HOLD", "sum"),
-        JOINED=("JOINED_IN_MONTH", "sum"), LEFT=("LEFT_IN_MONTH", "sum"),
-    ).sort_index()
-    monthly["PAID_EMPLOYEES"] = monthly.EMPLOYEES - monthly.HOLD_COUNT
-    monthly["AVG_NET"] = (monthly.NETSALARY / monthly.PAID_EMPLOYEES.replace(0, np.nan)).fillna(0)
-    monthly["NET_CHANGE"] = monthly.NETSALARY.diff()
-    monthly["NET_CHANGE_PCT"] = monthly.NETSALARY.pct_change().replace([np.inf, -np.inf], np.nan) * 100
-    monthly["LABEL"] = monthly.index.strftime("%b %Y")
-    ms_labels = list(monthly.LABEL)
-    missing_months = [p.strftime("%b %Y") for p in ms_periods if p.strftime("%b %Y") not in ms_labels]
-    if missing_months:
-        st.caption("No salary processed for: " + ", ".join(missing_months))
+    st.markdown('<div class="hr-section-header">Monthly Salary Detail · Earnings, Deductions & Net</div>', unsafe_allow_html=True)
+    if monthly.empty:
+        st.info("No monthly salary records found for the selected filters.")
+    else:
+        periods = (monthly[["SALARY_PERIOD", "SALARY_MONTH_LABEL"]].drop_duplicates()
+                   .sort_values("SALARY_PERIOD", ascending=False))
+        period_labels = periods.SALARY_MONTH_LABEL.tolist()
+        chosen = st.multiselect("Salary Month", period_labels, default=period_labels[:1], key="monthly_salary_period",
+                                help="Select one or more months. Leave blank to see all months.")
+        view = monthly.loc[monthly.SALARY_MONTH_LABEL.isin(chosen)] if chosen else monthly
+        view = view.sort_values(["SALARY_PERIOD", "COMPANY", "EMPCODE"], ascending=[False, True, True])
 
-    # ---- KPIs: latest month vs previous month ----
-    cur = monthly.iloc[-1]
-    prv = monthly.iloc[-2] if len(monthly) > 1 else None
+        total_earning = float(view["TOTAL EARNING"].sum())
+        total_deduction = float(view["TOTAL DEDUCTION"].sum())
+        net_salary = float(view["NET SALARY"].sum())
+        paid_employees = int(view[EMPLOYEE_KEYS].drop_duplicates().shape[0])
+        st.markdown('<div class="hr-kpi-grid">' + ''.join([
+            hr_metric_html("Total Earning", "₹" + indian_number(total_earning), "Gross earnings in selected months"),
+            hr_metric_html("Total Deduction", "₹" + indian_number(total_deduction), "PF, ESI, tax, loan and other deductions"),
+            hr_metric_html("Net Salary", "₹" + indian_number(net_salary), "Earning minus deduction"),
+            hr_metric_html("Employees Paid", indian_number(paid_employees), "Unique employees in selected months"),
+            hr_metric_html("Average Net Salary", "₹" + indian_number(view["NET SALARY"].mean()) if len(view) else "—", "Per employee salary row"),
+        ]) + '</div>', unsafe_allow_html=True)
 
-    def vs_prev(col):
-        if prv is None or not prv[col]:
-            return cur.LABEL
-        return f"{(cur[col] / prv[col] - 1) * 100:+.1f}% vs {prv.LABEL}"
+        left, right = st.columns(2, gap="medium")
+        with left:
+            st.markdown('<div class="hr-section-header">Month-wise Earning, Deduction & Net</div>', unsafe_allow_html=True)
+            trend = (monthly.groupby(["SALARY_PERIOD", "SALARY_MONTH_LABEL"], as_index=False)
+                     [["TOTAL EARNING", "TOTAL DEDUCTION", "NET SALARY"]].sum()
+                     .sort_values("SALARY_PERIOD").tail(12))
+            fig = go.Figure()
+            for col, color in [("TOTAL EARNING", "#1682ae"), ("TOTAL DEDUCTION", "#eaa06a"), ("NET SALARY", "#20a79e")]:
+                fig.add_trace(go.Bar(x=trend.SALARY_MONTH_LABEL, y=trend[col], name=col.title(), marker_color=color))
+            fig.update_layout(barmode="group", xaxis_title=None, yaxis_title="Amount (₹)",
+                              legend=dict(orientation="h", y=1.12))
+            hr_plot(fig, 330)
+        with right:
+            st.markdown('<div class="hr-section-header">Department-wise Net Salary</div>', unsafe_allow_html=True)
+            d = view.groupby("DEPARTMENT", dropna=False)["NET SALARY"].sum().nlargest(10).sort_values()
+            fig = px.bar(x=d.values, y=d.index.astype(str), orientation="h", color_discrete_sequence=["#4567ba"])
+            fig.update_layout(xaxis_title="Net Salary (₹)", yaxis_title=None, showlegend=False)
+            hr_plot(fig, 330)
 
-    hr_metric_grid([
-        ("Gross Salary Earned", "₹" + indian_number(cur.EARNEDGROSS), vs_prev("EARNEDGROSS")),
-        ("Total Deductions", "₹" + indian_number(cur.TOTALDEDUCTION), vs_prev("TOTALDEDUCTION")),
-        ("Net Salary Payable", "₹" + indian_number(cur.NETSALARY), vs_prev("NETSALARY")),
-        ("Employees On Salary Sheet", indian_number(cur.EMPLOYEES), vs_prev("EMPLOYEES")),
-        ("Avg Net per Employee", "₹" + indian_number(cur.AVG_NET), "Net / employees not on hold"),
-        ("LOP Deduction", "₹" + indian_number(cur.LOPSALARY), "Gross minus earned gross"),
-        ("Arrears Paid", "₹" + indian_number(cur.ARREAR_AMOUNT), cur.LABEL),
-        ("Salary On Hold", "₹" + indian_number(cur.NET_ON_HOLD), f"{int(cur.HOLD_COUNT)} employees · {cur.LABEL}"),
-    ])
-    st.caption(f"KPI cards show {cur.LABEL}, compared with the previous month in the selected range.")
+        left, right = st.columns(2, gap="medium")
+        with left:
+            st.markdown('<div class="hr-section-header">Top Earning Components</div>', unsafe_allow_html=True)
+            comp = view[EARNING_COLUMN_NAMES].sum()
+            comp = comp[comp > 0].sort_values(ascending=False).head(10)
+            if not comp.empty:
+                fig = px.bar(x=comp.index, y=comp.values, color_discrete_sequence=["#6e64b5"])
+                fig.update_layout(xaxis_title=None, yaxis_title="Amount (₹)")
+                hr_plot(fig, 300)
+        with right:
+            st.markdown('<div class="hr-section-header">Top Deduction Components</div>', unsafe_allow_html=True)
+            ded = view[DEDUCTION_COLUMN_NAMES].sum()
+            ded = ded[ded > 0].sort_values(ascending=False).head(10)
+            if not ded.empty:
+                fig = px.bar(x=ded.index, y=ded.values, color_discrete_sequence=["#d9776b"])
+                fig.update_layout(xaxis_title=None, yaxis_title="Amount (₹)")
+                hr_plot(fig, 300)
 
-    lakh = lambda s: (s / 1e5).round(2)
-
-    # ---- Trend charts ----
-    t1, t2 = st.columns(2, gap="medium")
-    with t1:
-        st.markdown('<div class="hr-section-header">Net Salary Payable by Month</div>', unsafe_allow_html=True)
-        fig = px.bar(x=monthly.LABEL, y=lakh(monthly.NETSALARY), color_discrete_sequence=["#1682ae"],
-                     text=[f"{v:,.2f}" for v in lakh(monthly.NETSALARY)])
-        fig.update_traces(textposition="outside", cliponaxis=False)
-        fig.update_layout(showlegend=False)
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 320)
-    with t2:
-        st.markdown('<div class="hr-section-header">Gross vs Deductions vs Net</div>', unsafe_allow_html=True)
-        trend = pd.DataFrame({"Month": monthly.LABEL, "Earned Gross": lakh(monthly.EARNEDGROSS),
-                              "Deductions": lakh(monthly.TOTALDEDUCTION), "Net Salary": lakh(monthly.NETSALARY)})
-        fig = px.line(trend.melt("Month", var_name="Type", value_name="Lakh"), x="Month", y="Lakh",
-                      color="Type", markers=True,
-                      color_discrete_map={"Earned Gross": "#1682ae", "Deductions": "#e18e54", "Net Salary": "#20a79e"})
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 320)
-
-    # ---- Earnings / deductions mix ----
-    def head_mix(groups):
-        mix = pd.DataFrame({name: ms.groupby("SALARY_MONTH")[cols].sum().sum(axis=1)
-                            for name, cols in groups.items()}).sort_index()
-        mix = mix.loc[:, mix.abs().sum() > 0]
-        mix.index = mix.index.strftime("%b %Y")
-        return (mix / 1e5).round(2).rename_axis("Month").reset_index().melt("Month", var_name="Head", value_name="Lakh")
-
-    m1, m2 = st.columns(2, gap="medium")
-    with m1:
-        st.markdown('<div class="hr-section-header">Earnings Mix by Month</div>', unsafe_allow_html=True)
-        fig = px.bar(head_mix(MSAL_EARN_GROUPS), x="Month", y="Lakh", color="Head", barmode="stack")
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 340)
-    with m2:
-        st.markdown('<div class="hr-section-header">Deductions Mix by Month</div>', unsafe_allow_html=True)
-        fig = px.bar(head_mix(MSAL_DED_GROUPS), x="Month", y="Lakh", color="Head", barmode="stack")
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 340)
-
-    # ---- Month-wise comparison by group ----
-    st.markdown('<div class="hr-section-header">Net Salary by Month - Group Comparison</div>', unsafe_allow_html=True)
-    ms_dims = {"Company": "COMPANY", "Zone": "ZONE", "Branch": "BRANCH", "Department": "DEPARTMENT"}
-    ms_dim_label = st.selectbox("Compare by", list(ms_dims), index=0, key="hr_msal_group_by")
-    ms_dim = ms_dims[ms_dim_label]
-    top_groups = ms.groupby(ms_dim).NETSALARY.sum().nlargest(8).index
-    grp = ms.assign(GROUP=np.where(ms[ms_dim].isin(top_groups), ms[ms_dim], "Others"))
-    grp = grp.groupby(["MONTH", "GROUP"], as_index=False).NETSALARY.sum()
-    grp["Lakh"] = lakh(grp.NETSALARY)
-    fig = px.bar(grp, x="MONTH", y="Lakh", color="GROUP", barmode="stack", labels={"MONTH": "Month", "GROUP": ms_dim_label})
-    fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-    msal_plot(fig, 360)
-    st.caption("Top 8 groups by net salary in the selected range are shown; the rest are combined as Others.")
-
-    # ---- LOP, arrears and people movement ----
-    l1, l2 = st.columns(2, gap="medium")
-    with l1:
-        st.markdown('<div class="hr-section-header">LOP Deduction & Arrears by Month</div>', unsafe_allow_html=True)
-        la = pd.DataFrame({"Month": monthly.LABEL, "LOP Deduction": lakh(monthly.LOPSALARY),
-                           "Arrears Paid": lakh(monthly.ARREAR_AMOUNT)})
-        fig = px.bar(la.melt("Month", var_name="Type", value_name="Lakh"), x="Month", y="Lakh",
-                     color="Type", barmode="group",
-                     color_discrete_map={"LOP Deduction": "#e18e54", "Arrears Paid": "#1e799d"})
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 320)
-    with l2:
-        st.markdown('<div class="hr-section-header">Salary Sheet Headcount, Joiners & Leavers</div>', unsafe_allow_html=True)
-        hc = pd.DataFrame({"Month": monthly.LABEL, "Employees": monthly.EMPLOYEES,
-                           "Joined": monthly.JOINED, "Left": monthly.LEFT})
-        fig = px.bar(hc.melt("Month", var_name="Type", value_name="Count"), x="Month", y="Count",
-                     color="Type", barmode="group",
-                     color_discrete_map={"Employees": "#1682ae", "Joined": "#20a79e", "Left": "#e18e54"})
-        fig.update_xaxes(categoryorder="array", categoryarray=ms_labels)
-        msal_plot(fig, 320, money_axis=False)
-
-    # ---- Month-wise summary table ----
-    st.markdown('<div class="hr-section-header">Month-wise Summary</div>', unsafe_allow_html=True)
-    summary = monthly.reset_index(drop=True)[
-        ["LABEL", "EMPLOYEES", "HOLD_COUNT", "JOINED", "LEFT", "GROSS", "EARNEDGROSS", "LOPSALARY",
-         "ARREAR_AMOUNT", "TOTALDEDUCTION", "NETSALARY", "NET_CHANGE", "NET_CHANGE_PCT", "AVG_NET"]
-    ].rename(columns={
-        "LABEL": "Month", "EMPLOYEES": "Employees", "HOLD_COUNT": "On Hold", "JOINED": "Joined", "LEFT": "Left",
-        "GROSS": "Gross (Rate)", "EARNEDGROSS": "Earned Gross", "LOPSALARY": "LOP Deduction",
-        "ARREAR_AMOUNT": "Arrears", "TOTALDEDUCTION": "Total Deductions", "NETSALARY": "Net Salary",
-        "NET_CHANGE": "Net Change", "NET_CHANGE_PCT": "Net Change %", "AVG_NET": "Avg Net / Employee",
-    })
-    summary_view = summary.copy()
-    for col in summary_view.columns[1:]:
-        decimals = 1 if col == "Net Change %" else 0
-        summary_view[col] = summary_view[col].apply(lambda v, d=decimals: indian_number(v, d))
-    st.dataframe(summary_view, use_container_width=True, hide_index=True)
-    download_csv(summary, "monthly_salary_summary")
-
-    # ---- Payroll audit: biggest net-pay changes between the last two months ----
-    if len(monthly) > 1:
-        st.markdown('<div class="hr-section-header">Biggest Net Salary Changes (Latest vs Previous Month)</div>', unsafe_allow_html=True)
-        both = ms.loc[ms.SALARY_MONTH.isin([monthly.index[-2], monthly.index[-1]])]
-        chg = both.pivot_table(index=["COMPANY", "EMPCODE", "EMPNAME", "BRANCH"], columns="SALARY_MONTH",
-                               values="NETSALARY", aggfunc="sum").reindex(columns=[monthly.index[-2], monthly.index[-1]])
-        chg.columns = [prv.LABEL, cur.LABEL]
-        chg = chg.dropna()
-        chg = chg.loc[(chg[prv.LABEL] > 0) & (chg[cur.LABEL] > 0)].copy()  # same employee paid in both months
-        chg["Change (₹)"] = chg[cur.LABEL] - chg[prv.LABEL]
-        chg = chg.loc[chg["Change (₹)"] != 0].reset_index()
-        if chg.empty:
-            st.info("No net salary change between the last two months for employees paid in both.")
-        else:
-            up, down = st.columns(2, gap="medium")
-            for box, title, part in [(up, "Top 10 Increases", chg.nlargest(10, "Change (₹)")),
-                                     (down, "Top 10 Decreases", chg.nsmallest(10, "Change (₹)"))]:
-                with box:
-                    st.markdown(f"**{title}**")
-                    view = part.copy()
-                    for col in [prv.LABEL, cur.LABEL, "Change (₹)"]:
-                        view[col] = view[col].apply(lambda v: indian_number(v, 0))
-                    st.dataframe(view.rename(columns={"EMPCODE": "Emp Code", "EMPNAME": "Employee", "BRANCH": "Branch"}),
-                                 use_container_width=True, hide_index=True)
-            st.caption("Only employees with a positive net salary in both months. Check these for arrears, LOP, loan/advance or increment effects.")
-
-    # ---- Employee-wise detail ----
-    st.markdown('<div class="hr-section-header">Employee-wise Salary Details</div>', unsafe_allow_html=True)
-    d1, d2 = st.columns([1, 2], gap="small")
-    pick = d1.selectbox("Salary month", list(reversed(ms_labels)), key="hr_msal_detail_month")
-    q = d2.text_input("Search employee name or code", key="hr_msal_search")
-    detail = ms.loc[ms.MONTH.eq(pick)].copy()
-    if q.strip():
-        hit = (detail.EMPNAME.fillna("").astype(str).str.contains(q.strip(), case=False, regex=False) |
-               detail.EMPCODE.fillna("").astype(str).str.contains(q.strip(), case=False, regex=False))
-        detail = detail.loc[hit]
-    detail_cols = (["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "STATE", "GENDER", "DOJ",
-                    "BASICRATE", "HRARATE", "TARATE", "CHARATE", "MEDICALRATE", "SPECIALALLOWANCE", "GROSS",
-                    "LOP", "LOPSALARY", "PAIDDAYS", "ARREARDAYS"]
-                   + MSAL_EARN_COLS + ["EARNEDGROSS"] + MSAL_DED_COLS
-                   + ["TOTALDEDUCTION", "NETSALARY", "ADV", "MEDICLAIM", "DOL", "HOLDSALARY"])
-    detail = detail[detail_cols].sort_values("EMPNAME")
-    detail["DOJ"] = detail.DOJ.dt.strftime("%d-%m-%Y")
-    detail["DOL"] = detail.DOL.dt.strftime("%d-%m-%Y")
-    st.dataframe(detail, use_container_width=True, hide_index=True)
-    st.download_button("Download Salary Details (CSV)", detail.to_csv(index=False).encode("utf-8-sig"),
-                       file_name=f"salary_details_{pick.replace(' ', '_').lower()}.csv", mime="text/csv",
-                       key="hr_msal_detail_csv")
-
-    # ---- Employee x month matrix ----
-    with st.expander("Employee-wise Net Salary Across Months"):
-        matrix = ms.pivot_table(index=["COMPANY", "EMPCODE", "EMPNAME", "BRANCH"], columns="SALARY_MONTH",
-                                values="NETSALARY", aggfunc="sum").sort_index(axis=1)
-        matrix.columns = [c.strftime("%b %Y") for c in matrix.columns]
-        matrix["Total"] = matrix.sum(axis=1)
-        matrix = matrix.reset_index().sort_values("Total", ascending=False)
-        st.dataframe(matrix, use_container_width=True, hide_index=True)
-        st.download_button("Download Net Salary Matrix (CSV)", matrix.to_csv(index=False).encode("utf-8-sig"),
-                           file_name="net_salary_by_month.csv", mime="text/csv", key="hr_msal_matrix_csv")
+        st.markdown('<div class="hr-section-header">Employee-wise Monthly Salary</div>', unsafe_allow_html=True)
+        search = st.text_input("Search employee code or name", placeholder="Type employee code or name…", key="monthly_salary_search")
+        if search.strip():
+            view = view[view.EMPNAME.fillna("").astype(str).str.contains(search, case=False, regex=False)
+                        | view.EMPCODE.fillna("").astype(str).str.contains(search, case=False, regex=False)]
+        hide_zero = st.checkbox("Hide salary heads that are zero for all rows shown", value=True, key="monthly_salary_hide_zero")
+        info_cols = ["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "SALARY_MONTH_LABEL"]
+        amount_cols = EARNING_COLUMN_NAMES + ["TOTAL EARNING"] + DEDUCTION_COLUMN_NAMES + ["TOTAL DEDUCTION", "NET SALARY"]
+        if hide_zero:
+            amount_cols = [c for c in amount_cols if c in MONTHLY_TOTAL_COLUMNS or view[c].ne(0).any()]
+        table = view[info_cols + amount_cols]
+        shown = table.rename(columns=DISPLAY_COLUMNS)
+        st.dataframe(shown, use_container_width=True, hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.2f") for c in amount_cols})
+        download_csv(table, "employee_monthly_salary")
+        st.caption("Earnings are taken from EAMOUNT and deductions from DAMOUNT of salary details. Net Salary = Total Earning − Total Deduction.")
 
 elif page=="Missing Salary Details":
     names = emp[["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "DOJ", "ACTIVE_HEADCOUNT"]].drop_duplicates(EMPLOYEE_KEYS)
