@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
@@ -249,6 +250,67 @@ def prepare_monthly_salary(df):
     x["SALARY_MONTH_LABEL"] = x["SALARY_MONTH_NAME"] + " " + x["SALARY_YEAR"]
     x["SORT_KEY"] = year_num.fillna(0) * 100 + month_num.fillna(0)
     return x
+
+
+def salary_trend_frames(df, metric):
+    """Month-wise and year-wise salary with MoM % and YoY %.
+
+    The month series is rebuilt as a continuous calendar, so a missing month stays empty
+    and is never compared with a wrong neighbour. MoM = vs previous month, YoY = vs the
+    same month last year (monthly view) or the previous year (yearly view).
+    """
+    x = df.loc[(df.SALARY_YEAR_NO > 0) & (df.SALARY_MONTH_NO > 0)].copy()
+    if x.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    x["PERIOD"] = pd.to_datetime(dict(year=x.SALARY_YEAR_NO.astype(int), month=x.SALARY_MONTH_NO.astype(int),
+                                      day=1)).dt.to_period("M")
+    by_month = x.groupby("PERIOD")[metric].sum()
+    by_month = by_month.reindex(pd.period_range(by_month.index.min(), by_month.index.max(), freq="M"))
+    months = pd.DataFrame({"SALARY": by_month})
+    months["MOM"] = (by_month / by_month.shift(1) - 1) * 100
+    months["YOY"] = (by_month / by_month.shift(12) - 1) * 100
+    months["LABEL"] = months.index.strftime("%b %Y")
+
+    x["YEAR"] = x["PERIOD"].dt.year
+    years = x.groupby("YEAR").agg(SALARY=(metric, "sum"), MONTHS=("PERIOD", "nunique"))
+    years = years.reindex(range(int(years.index.min()), int(years.index.max()) + 1))
+    years["MONTHS"] = years["MONTHS"].fillna(0).astype(int)
+    years["YOY"] = (years["SALARY"] / years["SALARY"].shift(1) - 1) * 100
+    years["LABEL"] = [f"{y}" if m == 12 else f"{y} ({m} m)" for y, m in zip(years.index, years["MONTHS"])]
+    months[["MOM", "YOY"]] = months[["MOM", "YOY"]].replace([np.inf, -np.inf], np.nan)
+    years["YOY"] = years["YOY"].replace([np.inf, -np.inf], np.nan)
+    return months, years
+
+
+def salary_trend_chart(months, years, mode, metric):
+    """Bars = salary (₹ Lakh); lines = MoM % and YoY % on the right-hand axis."""
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    if mode == "M":
+        data = months.tail(24)
+        fig.add_trace(go.Bar(x=data.LABEL, y=data.SALARY / 1e5, name=metric.title() + " (₹ Lakh)",
+                             marker_color="#1682ae", customdata=[indian_number(v) for v in data.SALARY],
+                             hovertemplate="%{x}<br>₹%{customdata}<extra></extra>"), secondary_y=False)
+        for col, name, color in [("MOM", "MoM %", "#eaa06a"), ("YOY", "YoY %", "#6e64b5")]:
+            fig.add_trace(go.Scatter(x=data.LABEL, y=data[col], name=name, mode="lines+markers",
+                                     line=dict(color=color, width=2.5), connectgaps=False,
+                                     hovertemplate="%{x}<br>" + name + ": %{y:.2f}%<extra></extra>"), secondary_y=True)
+    else:
+        data = years
+        fig.add_trace(go.Bar(x=data.LABEL, y=data.SALARY / 1e5, name=metric.title() + " (₹ Lakh)",
+                             marker_color="#20a79e", customdata=[indian_number(v) for v in data.SALARY],
+                             hovertemplate="%{x}<br>₹%{customdata}<extra></extra>"), secondary_y=False)
+        fig.add_trace(go.Scatter(x=data.LABEL, y=data.YOY, name="YoY %", mode="lines+markers+text",
+                                 text=[("" if pd.isna(v) else f"{v:+.1f}%") for v in data.YOY], textposition="top center",
+                                 line=dict(color="#6e64b5", width=2.5), connectgaps=False,
+                                 hovertemplate="%{x}<br>YoY %: %{y:.2f}%<extra></extra>"), secondary_y=True)
+    fig.update_layout(template="plotly_white", height=380, margin=dict(l=22, r=22, t=50, b=45),
+                      font=dict(family="Arial", size=11, color="#38506b"),
+                      paper_bgcolor="white", plot_bgcolor="white", hovermode="x unified",
+                      legend=dict(orientation="h", y=1.02, x=0, xanchor="left", yanchor="bottom"))
+    fig.update_xaxes(showgrid=False, type="category")
+    fig.update_yaxes(title_text="₹ Lakh", showgrid=True, gridcolor="#edf2f7", zeroline=False, secondary_y=False)
+    fig.update_yaxes(title_text="Increase %", showgrid=False, zeroline=True, zerolinecolor="#c9d3df", secondary_y=True)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
 
 def dt(series):
@@ -1488,7 +1550,40 @@ elif page=="Monthly Salary":
             download_csv(pd.concat([table, total_table], ignore_index=True), "employee_monthly_salary")
             st.caption("Earnings are taken from EAMOUNT and deductions from DAMOUNT of salary details. Net Salary = Total Earning − Total Deduction. "
                        "The CSV includes the total row at the end.")
-            with st.expander("Check salary month values in database"):
+
+        with st.expander("Check Salary Database · Trend (MoM / YoY) & Month Values", expanded=True):
+            if monthly.empty:
+                st.info("No salary data for the selected top filters.")
+            else:
+                c1, c2 = st.columns([1, 2.2], gap="small")
+                mode = c1.radio("View", ["M", "Y"], horizontal=True, key="monthly_salary_trend_mode",
+                                format_func=lambda v: "M · Monthly" if v == "M" else "Y · Yearly")
+                trend_metric = c2.radio("Salary", ["NET SALARY", "TOTAL EARNING", "TOTAL DEDUCTION"], horizontal=True,
+                                        key="monthly_salary_trend_metric", format_func=str.title)
+                trend_months, trend_years = salary_trend_frames(monthly, trend_metric)
+                if trend_months.empty:
+                    st.info("Salary year / month values could not be read, so no trend can be drawn.")
+                else:
+                    salary_trend_chart(trend_months, trend_years, mode, trend_metric)
+                    pct = st.column_config.NumberColumn(format="%.2f%%")
+                    if mode == "M":
+                        t = trend_months.iloc[::-1].reset_index(drop=True)
+                        t = t.rename(columns={"LABEL": "Month", "SALARY": "Salary (₹)", "MOM": "MoM %", "YOY": "YoY %"})
+                        t = t[["Month", "Salary (₹)", "MoM %", "YoY %"]]
+                        st.caption("MoM = change vs previous month · YoY = change vs same month last year. "
+                                   "Chart shows the latest 24 months; the table has all months.")
+                    else:
+                        t = trend_years.iloc[::-1].reset_index(drop=True)
+                        t = t.rename(columns={"LABEL": "Year", "SALARY": "Salary (₹)", "MONTHS": "Months Paid", "YOY": "YoY %"})
+                        t = t[["Year", "Months Paid", "Salary (₹)", "YoY %"]]
+                        if (trend_years.MONTHS < 12).any():
+                            st.caption("Years with fewer than 12 months of data are marked like “2026 (8 m)”; "
+                                       "their YoY % compares a part-year with a full year.")
+                    st.dataframe(t, use_container_width=True, hide_index=True,
+                                 column_config={"Salary (₹)": st.column_config.NumberColumn(format="%.2f"),
+                                                "MoM %": pct, "YoY %": pct})
+                    download_csv(t, "salary_trend_" + ("monthly" if mode == "M" else "yearly"))
+                st.markdown("**Salary month values in database**")
                 st.dataframe(monthly_all.groupby(["SALARYYEAR", "SALARYMONTH"], as_index=False)
                              .agg(Rows=("EMPLOYEEID", "size"), Net_Salary=("NET SALARY", "sum"))
                              .sort_values(["SALARYYEAR", "SALARYMONTH"], ascending=False),
