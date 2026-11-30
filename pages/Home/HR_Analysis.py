@@ -1,6 +1,7 @@
 """HR & Salary Analytics | SQL Server + Streamlit.
 Run: streamlit run HR_Analysis_sql_filters.py
-Current gross salary uses only earning heads with TODT IS NULL. No deductions are calculated.
+Overview / Missing Salary use the salary structure (earning heads with TODT IS NULL).
+Monthly Salary page shows processed salary (earnings, deductions, net) from SALARYDETAIL.
 """
 from __future__ import annotations
 
@@ -105,6 +106,66 @@ FROM greentransknm..VIEWEMPLOYEESALARYDETAIL S
 LEFT JOIN DESIGNATIONMAST DESG ON DESG.DESIGNATIONID = S.DESIGNATIONID
 """
 
+# ---------------------------------------------------------------------------
+# Monthly processed salary (SALARYDETAIL x SALARYHEADMAST), one row per
+# employee per salary month, one column per salary head. Earnings come from
+# EAMOUNT and deductions from DAMOUNT. Same head IDs are used in every company DB.
+# ---------------------------------------------------------------------------
+COMPANY_DBS = (
+    ("SUGAM PARIVAHAN", "GREENTRANSSUGAMPARIVAHAN"),
+    ("SUGAM EXPRESS", "GREENTRANSSUGAMEXPRESS"),
+    ("SUGAM SUPPLY CHAIN", "GREENTRANSSUPPLYCHAIN"),
+    ("KNM TRANS", "greentransknm"),
+)
+EARNING_HEAD_COLUMNS = (
+    (1, "BASIC SALARY"), (2, "RETENTION BONUS"), (4, "MED. ALLW."), (5, "TRPT. ALLW."),
+    (6, "STAFF WELFARE"), (13, "LEAVE ENCASHMENT"), (14, "ROOM RENT"), (15, "EX-GRATIA"),
+    (16, "CHA"), (18, "HRA"), (26, "CONVEYANCE"), (28, "DEPUTATION ALLOWANCE"),
+    (29, "BASIC ARREAR"), (30, "HRA ARREAR"), (31, "TA ARREAR"), (32, "CHA ARREAR"),
+    (33, "MEDICAL ARREAR"), (41, "MISC EARNING"), (43, "FOODING ALLOWANCE"), (44, "SP"),
+    (45, "HRF"), (46, "PLI"), (47, "EMPLOYEE MEDICAL"), (48, "SPECIAL BONUS"),
+    (49, "STATUTARY BONUS"), (50, "ADMIN CHARGES FOR PF. ACCT 2"), (51, "EDLI"),
+    (52, "RETENTION INCENTIVE"), (53, "BONUS"), (54, "EMPLOYER MEDICAL"),
+    (55, "DRIVER ALLOWANCE"), (56, "SPECIAL ALLOWNCES"), (57, "SA ARREAR"),
+    (58, "LONG TERM INCENTIVE PLAN"),
+)
+DEDUCTION_HEAD_COLUMNS = (
+    (7, "EMPLOYEE PF"), (9, "EMPLOYEE ESI"), (10, "PROF.TAX"), (11, "VPF (EXTRA PF)"),
+    (23, "MEDICAL PREMIUM CONTRIBUTION"), (34, "LOAN & ADVANCE"), (35, "LWF"), (36, "TDS"),
+    (37, "DCS"), (38, "MISC DEDUCTION"), (42, "PF ARREAR"), (59, "RELIEF FUND DEDUCTION"),
+)
+EARNING_COLUMN_NAMES = [n for _, n in EARNING_HEAD_COLUMNS]
+DEDUCTION_COLUMN_NAMES = [n for _, n in DEDUCTION_HEAD_COLUMNS]
+MONTHLY_TOTAL_COLUMNS = ["TOTAL EARNING", "TOTAL DEDUCTION", "NET SALARY"]
+
+
+def build_monthly_salary_sql():
+    def head_sum(head_id, name, amount_col):
+        return f"    SUM(CASE WHEN sd.salaryheadid = {head_id} THEN sd.{amount_col} ELSE 0 END) AS [{name}]"
+
+    selects = []
+    for company, db in COMPANY_DBS:
+        earnings = ",\n".join(head_sum(i, n, "eamount") for i, n in EARNING_HEAD_COLUMNS)
+        deductions = ",\n".join(head_sum(i, n, "damount") for i, n in DEDUCTION_HEAD_COLUMNS)
+        selects.append(f"""
+SELECT
+    '{company}' AS COMPANY, sd.employeeid AS EMPLOYEEID,
+    sd.salarymonth AS SALARYMONTH, sd.salaryyear AS SALARYYEAR,
+{earnings},
+    SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END) AS [TOTAL EARNING],
+{deductions},
+    SUM(CASE WHEN shm.earningdeduction = 'D' THEN sd.damount ELSE 0 END) AS [TOTAL DEDUCTION],
+    SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END)
+  - SUM(CASE WHEN shm.earningdeduction = 'D' THEN sd.damount ELSE 0 END) AS [NET SALARY]
+FROM {db}..salarydetail sd
+INNER JOIN {db}..salaryheadmast shm ON shm.salaryheadid = sd.salaryheadid
+GROUP BY sd.employeeid, sd.salarymonth, sd.salaryyear""")
+    return "\nUNION ALL\n".join(selects)
+
+
+MONTHLY_SALARY_SQL = build_monthly_salary_sql()
+
+
 # Employee IDs can repeat across databases; never join or group on ID alone.
 EMPLOYEE_KEYS = ["COMPANY", "EMPLOYEEID"]
 COMPANY_OPTIONS = (
@@ -150,6 +211,31 @@ def load_data():
     # Keep salary rows only for company/employee pairs returned by that query.
     salary = salary.loc[employee_key_mask(salary, emps)].copy()
     return emps, salary
+
+
+# Monthly salary is loaded only when the Monthly Salary page is opened, then cached.
+@st.cache_data(ttl=3600, show_spinner="Loading monthly salary...")
+def load_monthly_salary():
+    engine = get_hr_engine()
+    with engine.connect() as con:
+        return pd.read_sql_query(text(MONTHLY_SALARY_SQL), con)
+
+
+def prepare_monthly_salary(df):
+    """Clean types and add a real month date (SALARY_PERIOD) for sorting/filtering."""
+    x = df.copy()
+    x["EMPLOYEEID"] = x["EMPLOYEEID"].astype(str).str.strip()
+    amount_cols = EARNING_COLUMN_NAMES + DEDUCTION_COLUMN_NAMES + MONTHLY_TOTAL_COLUMNS
+    x[amount_cols] = x[amount_cols].apply(pd.to_numeric, errors="coerce").fillna(0)
+    year = pd.to_numeric(x["SALARYYEAR"], errors="coerce")
+    month = pd.to_numeric(x["SALARYMONTH"], errors="coerce")
+    if month.isna().all():  # month stored as a name such as "APR" or "April"
+        text_month = x["SALARYMONTH"].astype(str).str.strip()
+        month = pd.to_datetime(text_month, format="%B", errors="coerce").dt.month
+        month = month.fillna(pd.to_datetime(text_month, format="%b", errors="coerce").dt.month)
+    x["SALARY_PERIOD"] = pd.to_datetime(dict(year=year, month=month, day=1), errors="coerce")
+    x["SALARY_MONTH_LABEL"] = x["SALARY_PERIOD"].dt.strftime("%b %Y")
+    return x
 
 
 def dt(series):
@@ -295,25 +381,6 @@ def salary_snapshot(salary, asof):
     return top
 
 
-def gross_salary_history(salary):
-    """Period-wise earnings, with each original FROMDT/TODT retained separately."""
-    x = salary[salary["SALARY_HEAD_CLEAN"].isin(EARNING_HEADS)].copy()
-    if x.empty:
-        return pd.DataFrame(columns=EMPLOYEE_KEYS + ["FROMDT", "TODT", "GROSS_SALARY"])
-    keys = EMPLOYEE_KEYS + ["FROMDT", "TODT"]
-    # pandas pivot_table(dropna=False) can generate a cross product of periods;
-    # instead aggregate by actual observed periods, including NULL TODT.
-    observed = x.groupby(keys + ["SALARY_HEAD_CLEAN"], dropna=False, as_index=False)["AMOUNT"].sum()
-    rows = []
-    for (company, employee_id, start, end), group in observed.groupby(keys, dropna=False):
-        record = {"COMPANY": company, "EMPLOYEEID": employee_id, "FROMDT": start, "TODT": end}
-        for head in EARNING_HEADS:
-            record[head] = float(group.loc[group.SALARY_HEAD_CLEAN.eq(head), "AMOUNT"].sum())
-        record["GROSS_SALARY"] = sum(record[h] for h in EARNING_HEADS)
-        rows.append(record)
-    return pd.DataFrame(rows)
-
-
 def employee_filtered(df, zones, branches, departments, genders, companies=None):
     for col, chosen in [("COMPANY", companies), ("ZONE", zones), ("BRANCH", branches),
                         ("DEPARTMENT", departments), ("GENDER", genders)]:
@@ -331,8 +398,7 @@ DISPLAY_COLUMNS = {
     "DATEOFLEAVING": "Last Working Date", "STATUS": "Employee Status",
     "ACTIVE_HEADCOUNT": "Active Employee",
     "GROSS_SALARY": "Monthly Gross Salary", "HAS_CURRENT_STRUCTURE": "Salary Details Available",
-    "FROMDT": "Salary Start Date", "TODT": "Salary End Date",
-    "INCREASE_AMOUNT": "Salary Change (Amount)", "INCREASE_PERCENT": "Salary Change (%)",
+    "SALARY_MONTH_LABEL": "Salary Month",
     "PREVIOUS_EMPCODE": "Previous Employee Code", "PREVIOUS_DOJ": "Previous Joining Date",
     "PREVIOUS_LWD": "Previous Last Working Date", "DAYS_BETWEEN": "Days Between Jobs",
     "REJOINING_STATUS": "Rejoining Status", "MATCH_METHOD": "Matched Using",
@@ -360,7 +426,7 @@ def indian_number(value, decimals=0):
 
 def show_employee_table(data):
     shown = data.rename(columns=DISPLAY_COLUMNS).copy()
-    for col in ["Monthly Gross Salary", "Salary Change (Amount)", "BASIC SALARY", "HRA",
+    for col in ["Monthly Gross Salary", "BASIC SALARY", "HRA",
                 "MED. ALLW.", "TRPT. ALLW.", "SPECIAL ALLOWNCES"]:
         if col in shown.columns:
             shown[col] = shown[col].apply(lambda x: indian_number(x, 2))
@@ -538,7 +604,7 @@ snapshot=salary_snapshot(salary,asof)
 # Filter on current employment; previous employment may be in another company.
 rejoining=rejoining_all.loc[employee_key_mask(rejoining_all,emp)].copy()
 sections=[("Overview","Overview"), ("New Joiners","New Joiners"), ("Exit Insights","Exit Insights"),
-          ("Salary & Costs","Salary & Costs"),("Missing Salary Details","Missing Salary"),("Employee List","Employees"),("Rejoining Details","Rejoining")]
+          ("Monthly Salary","Monthly Salary"),("Missing Salary Details","Missing Salary"),("Employee List","Employees"),("Rejoining Details","Rejoining")]
 if st.session_state.get("hr_selected_section") not in [k for k,_ in sections]:
     st.session_state["hr_selected_section"]="Overview"
 with st.container(key="hr_nav_row"):
@@ -586,7 +652,7 @@ if page=="Overview":
     ]
     hr_metric_grid([(label, indian_number(val), detail) for label, val, detail in kpis]
                    + [gender_kpi] + people_movement_kpis)
-    # Overview salary: same current-gross method as Salary & Costs.
+    # Overview salary: current-gross method from the salary structure.
     # Include only active employees and valid open-ended earning records.
     salary_clean = snapshot.loc[~snapshot.AMBIGUOUS_RECORD].copy()
     salary_conflict_keys = snapshot.loc[snapshot.AMBIGUOUS_RECORD, EMPLOYEE_KEYS]
@@ -924,122 +990,100 @@ elif page in ("New Joiners", "Exit Insights"):
         show_employee_table(table)
         download_csv(table, filename)
 
-elif page=="Salary & Costs":
-    st.markdown('<div class="hr-section-header">Current Gross Salary · TODT is NULL</div>', unsafe_allow_html=True)
-    st.caption("Current gross salary includes Basic, HRA and allowances only. PF, ESI, gratuity and other deductions are not included.")
-    names = emp[["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "DOJ", "ACTIVE_HEADCOUNT"]].drop_duplicates(EMPLOYEE_KEYS)
-    clean = snapshot.loc[~snapshot.AMBIGUOUS_RECORD].copy()
-    conflicted_keys = snapshot.loc[snapshot.AMBIGUOUS_RECORD, EMPLOYEE_KEYS]
-    clean = clean.loc[~employee_key_mask(clean, conflicted_keys)].copy()
-    employee_gross = clean.groupby(EMPLOYEE_KEYS, as_index=False)["AMOUNT"].sum().rename(columns={"AMOUNT": "GROSS_SALARY"})
-    details = names.merge(employee_gross, on=EMPLOYEE_KEYS, how="left")
-    details["HAS_CURRENT_STRUCTURE"] = details.GROSS_SALARY.notna()
-    details["GROSS_SALARY"] = details.GROSS_SALARY.astype(float)
-    current = details.loc[details.ACTIVE_HEADCOUNT.eq(1)].copy()
-    valid = current.loc[current.HAS_CURRENT_STRUCTURE].copy()
-    total = float(valid.GROSS_SALARY.sum())
-    st.markdown('<div class="hr-kpi-grid">' + ''.join([
-        hr_metric_html("Monthly Gross Salary", "₹" + indian_number(total), "Active employees with salary records"),
-        hr_metric_html("Yearly Gross Salary", "₹" + indian_number(total * 12), "Monthly gross multiplied by 12"),
-        hr_metric_html("Average Monthly Gross", "₹" + indian_number(valid.GROSS_SALARY.mean()) if len(valid) else "—", "Per active employee with salary details"),
-        hr_metric_html("Employees With Salary Details", indian_number(len(valid)), f"{len(current):,} active employees"),
-        hr_metric_html("Employees Missing Salary Details", indian_number(len(current)-len(valid)), "Salary details need to be checked"),
-    ]) + '</div>', unsafe_allow_html=True)
-    conflicts = snapshot.loc[snapshot.AMBIGUOUS_RECORD]
-    if not conflicts.empty:
-        st.warning(f"{len(conflicts)} employee salary records have different amounts for the same start date. These employees are not included in gross salary totals until checked.")
+elif page=="Monthly Salary":
+    try:
+        monthly_raw = load_monthly_salary()
+    except Exception as exc:
+        st.error("Monthly salary data load nahi ho raha. SALARYDETAIL / SALARYHEADMAST tables aur SELECT permissions check karein.")
+        with st.expander("Technical error"):
+            st.code(f"{type(exc).__name__}: {exc}")
+        st.stop()
 
-    left, right = st.columns(2, gap="medium")
-    with left:
-        st.markdown('<div class="hr-section-header">Department-wise Monthly Gross</div>', unsafe_allow_html=True)
-        if not valid.empty:
-            d = valid.groupby("DEPARTMENT", dropna=False).GROSS_SALARY.sum().nlargest(10).sort_values()
-            fig = px.bar(x=d.values, y=d.index.astype(str), orientation="h", color_discrete_sequence=["#1682ae"])
-            fig.update_layout(xaxis_title="Monthly Gross Salary (₹)", yaxis_title=None, showlegend=False)
-            hr_plot(fig, 330)
-        else:
-            st.info("No active employees with an open-ended gross structure.")
-    with right:
-        st.markdown('<div class="hr-section-header">Branch-wise Monthly Gross</div>', unsafe_allow_html=True)
-        if not valid.empty:
-            d = valid.groupby("BRANCH", dropna=False).GROSS_SALARY.sum().nlargest(10).sort_values()
-            fig = px.bar(x=d.values, y=d.index.astype(str), orientation="h", color_discrete_sequence=["#20a79e"])
-            fig.update_layout(xaxis_title="Monthly Gross Salary (₹)", yaxis_title=None, showlegend=False)
-            hr_plot(fig, 330)
-        else:
-            st.info("No branch-level salary data available.")
+    monthly = prepare_monthly_salary(monthly_raw)
+    emp_keys = emp[EMPLOYEE_KEYS + ["EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT"]].copy()
+    emp_keys["EMPLOYEEID"] = emp_keys["EMPLOYEEID"].astype(str).str.strip()
+    emp_keys = emp_keys.drop_duplicates(EMPLOYEE_KEYS)
+    # Inner merge keeps only employees allowed by EMPLOYEE_SQL and the dashboard filters.
+    monthly = monthly.merge(emp_keys, on=EMPLOYEE_KEYS, how="inner")
+    monthly = monthly.loc[monthly.SALARY_PERIOD.notna()].copy()
 
-    left, right = st.columns(2, gap="medium")
-    with left:
-        st.markdown('<div class="hr-section-header">Gross Salary Distribution · Active Workforce</div>', unsafe_allow_html=True)
-        if not valid.empty:
-            ranges = [0, 15000, 25000, 40000, 60000, 100000, float("inf")]
-            labels = ["Under 15k", "15–25k", "25–40k", "40–60k", "60k–1L", "1L+"]
-            band = pd.cut(valid.GROSS_SALARY, bins=ranges, labels=labels, include_lowest=True, right=False)
-            counts = band.value_counts().reindex(labels, fill_value=0)
-            fig = px.bar(x=counts.index.astype(str), y=counts.values, color_discrete_sequence=["#4567ba"])
-            fig.update_layout(xaxis_title="Monthly Gross Salary Range (₹)", yaxis_title="Employees")
-            hr_plot(fig, 300)
-    with right:
-        st.markdown('<div class="hr-section-header">Current Gross · Earning Components</div>', unsafe_allow_html=True)
-        if not valid.empty:
-            components = clean.loc[employee_key_mask(clean, valid)].groupby("SALARY_HEAD_CLEAN").AMOUNT.sum().sort_values(ascending=False)
-            fig = px.bar(x=components.index, y=components.values, color_discrete_sequence=["#6e64b5"])
-            fig.update_layout(xaxis_title=None, yaxis_title="Monthly Gross Salary (₹)")
-            hr_plot(fig, 300)
+    st.markdown('<div class="hr-section-header">Monthly Salary Detail · Earnings, Deductions & Net</div>', unsafe_allow_html=True)
+    if monthly.empty:
+        st.info("No monthly salary records found for the selected filters.")
+    else:
+        periods = (monthly[["SALARY_PERIOD", "SALARY_MONTH_LABEL"]].drop_duplicates()
+                   .sort_values("SALARY_PERIOD", ascending=False))
+        period_labels = periods.SALARY_MONTH_LABEL.tolist()
+        chosen = st.multiselect("Salary Month", period_labels, default=period_labels[:1], key="monthly_salary_period",
+                                help="Select one or more months. Leave blank to see all months.")
+        view = monthly.loc[monthly.SALARY_MONTH_LABEL.isin(chosen)] if chosen else monthly
+        view = view.sort_values(["SALARY_PERIOD", "COMPANY", "EMPCODE"], ascending=[False, True, True])
 
-    st.markdown('<div class="hr-section-header">Employee-wise Current Gross Salary</div>', unsafe_allow_html=True)
-    table = details[["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "DOJ", "ACTIVE_HEADCOUNT", "GROSS_SALARY", "HAS_CURRENT_STRUCTURE"]].sort_values("GROSS_SALARY", ascending=False)
-    show_employee_table(table)
-    download_csv(table, "employee_current_gross_salary")
+        total_earning = float(view["TOTAL EARNING"].sum())
+        total_deduction = float(view["TOTAL DEDUCTION"].sum())
+        net_salary = float(view["NET SALARY"].sum())
+        paid_employees = int(view[EMPLOYEE_KEYS].drop_duplicates().shape[0])
+        st.markdown('<div class="hr-kpi-grid">' + ''.join([
+            hr_metric_html("Total Earning", "₹" + indian_number(total_earning), "Gross earnings in selected months"),
+            hr_metric_html("Total Deduction", "₹" + indian_number(total_deduction), "PF, ESI, tax, loan and other deductions"),
+            hr_metric_html("Net Salary", "₹" + indian_number(net_salary), "Earning minus deduction"),
+            hr_metric_html("Employees Paid", indian_number(paid_employees), "Unique employees in selected months"),
+            hr_metric_html("Average Net Salary", "₹" + indian_number(view["NET SALARY"].mean()) if len(view) else "—", "Per employee salary row"),
+        ]) + '</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="hr-section-header">Employee Salary History · FROMDT to TODT</div>', unsafe_allow_html=True)
-    options = names[["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME"]].copy()
-    options["DISPLAY"] = (
-        options.COMPANY.fillna("").astype(str) + " | "
-        + options.EMPCODE.fillna("").astype(str) + " | "
-        + options.EMPNAME.fillna("").astype(str) + " | ID: "
-        + options.EMPLOYEEID.astype(str)
-    )
-    selected = st.selectbox("Select an employee", options.DISPLAY.tolist() if len(options) else ["No Employees Found"], key="salary_history_employee")
-    if len(options):
-        selected_employee = options.loc[options.DISPLAY.eq(selected), EMPLOYEE_KEYS]
-        periods = gross_salary_history(salary.loc[employee_key_mask(salary, selected_employee)])
-        if not periods.empty:
-            periods = periods.sort_values(["FROMDT", "TODT"], na_position="last").copy()
-            # Compare each recorded gross structure with its immediately preceding period.
-            periods["INCREASE_AMOUNT"] = periods["GROSS_SALARY"].diff()
-            periods["INCREASE_PERCENT"] = periods["GROSS_SALARY"].pct_change(fill_method=None).mul(100)
-            periods.loc[periods["GROSS_SALARY"].shift().eq(0), "INCREASE_PERCENT"] = np.nan
-            periods["CHANGE_LABEL"] = [
-                "First record" if pd.isna(change) else
-                ("+₹" + indian_number(change) if change > 0 else
-                 "-₹" + indian_number(abs(change)) if change < 0 else "No change")
-                for change in periods["INCREASE_AMOUNT"]
-            ]
-            show_employee_table(periods.drop(columns=["CHANGE_LABEL"]))
-            download_csv(periods.drop(columns=["CHANGE_LABEL"]), "employee_gross_salary_history")
-            labels = [
-                f"₹{indian_number(gross)}<br>({change})" if i else f"₹{indian_number(gross)}<br>(First record)"
-                for i, (gross, change) in enumerate(zip(periods["GROSS_SALARY"], periods["CHANGE_LABEL"]))
-            ]
+        left, right = st.columns(2, gap="medium")
+        with left:
+            st.markdown('<div class="hr-section-header">Month-wise Earning, Deduction & Net</div>', unsafe_allow_html=True)
+            trend = (monthly.groupby(["SALARY_PERIOD", "SALARY_MONTH_LABEL"], as_index=False)
+                     [["TOTAL EARNING", "TOTAL DEDUCTION", "NET SALARY"]].sum()
+                     .sort_values("SALARY_PERIOD").tail(12))
             fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=periods["FROMDT"], y=periods["GROSS_SALARY"],
-                mode="lines+markers+text", text=labels, textposition="top center",
-                name="Gross Salary", line=dict(color="#19659b", width=3),
-                marker=dict(size=9, color="#19659b"),
-                textfont=dict(color="#123B70", size=11),
-                customdata=np.column_stack(([indian_number(v) for v in periods["GROSS_SALARY"]], periods["CHANGE_LABEL"])),
-                hovertemplate="Date: %{x|%d %b %Y}<br>Gross salary: ₹%{customdata[0]}<br>Change: %{customdata[1]}<extra></extra>"
-            ))
-            fig.update_layout(xaxis_title="Salary Start Date", yaxis_title="Gross Salary (₹)",
-                              height=350, margin=dict(l=25, r=35, t=65, b=35),
-                              showlegend=False)
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-            st.caption("Each salary period is shown separately. Current gross salary uses only salary records without an end date.")
-        else:
-            st.info("This employee has no mapped salary earnings history.")
+            for col, color in [("TOTAL EARNING", "#1682ae"), ("TOTAL DEDUCTION", "#eaa06a"), ("NET SALARY", "#20a79e")]:
+                fig.add_trace(go.Bar(x=trend.SALARY_MONTH_LABEL, y=trend[col], name=col.title(), marker_color=color))
+            fig.update_layout(barmode="group", xaxis_title=None, yaxis_title="Amount (₹)",
+                              legend=dict(orientation="h", y=1.12))
+            hr_plot(fig, 330)
+        with right:
+            st.markdown('<div class="hr-section-header">Department-wise Net Salary</div>', unsafe_allow_html=True)
+            d = view.groupby("DEPARTMENT", dropna=False)["NET SALARY"].sum().nlargest(10).sort_values()
+            fig = px.bar(x=d.values, y=d.index.astype(str), orientation="h", color_discrete_sequence=["#4567ba"])
+            fig.update_layout(xaxis_title="Net Salary (₹)", yaxis_title=None, showlegend=False)
+            hr_plot(fig, 330)
+
+        left, right = st.columns(2, gap="medium")
+        with left:
+            st.markdown('<div class="hr-section-header">Top Earning Components</div>', unsafe_allow_html=True)
+            comp = view[EARNING_COLUMN_NAMES].sum()
+            comp = comp[comp > 0].sort_values(ascending=False).head(10)
+            if not comp.empty:
+                fig = px.bar(x=comp.index, y=comp.values, color_discrete_sequence=["#6e64b5"])
+                fig.update_layout(xaxis_title=None, yaxis_title="Amount (₹)")
+                hr_plot(fig, 300)
+        with right:
+            st.markdown('<div class="hr-section-header">Top Deduction Components</div>', unsafe_allow_html=True)
+            ded = view[DEDUCTION_COLUMN_NAMES].sum()
+            ded = ded[ded > 0].sort_values(ascending=False).head(10)
+            if not ded.empty:
+                fig = px.bar(x=ded.index, y=ded.values, color_discrete_sequence=["#d9776b"])
+                fig.update_layout(xaxis_title=None, yaxis_title="Amount (₹)")
+                hr_plot(fig, 300)
+
+        st.markdown('<div class="hr-section-header">Employee-wise Monthly Salary</div>', unsafe_allow_html=True)
+        search = st.text_input("Search employee code or name", placeholder="Type employee code or name…", key="monthly_salary_search")
+        if search.strip():
+            view = view[view.EMPNAME.fillna("").astype(str).str.contains(search, case=False, regex=False)
+                        | view.EMPCODE.fillna("").astype(str).str.contains(search, case=False, regex=False)]
+        hide_zero = st.checkbox("Hide salary heads that are zero for all rows shown", value=True, key="monthly_salary_hide_zero")
+        info_cols = ["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "SALARY_MONTH_LABEL"]
+        amount_cols = EARNING_COLUMN_NAMES + ["TOTAL EARNING"] + DEDUCTION_COLUMN_NAMES + ["TOTAL DEDUCTION", "NET SALARY"]
+        if hide_zero:
+            amount_cols = [c for c in amount_cols if c in MONTHLY_TOTAL_COLUMNS or view[c].ne(0).any()]
+        table = view[info_cols + amount_cols]
+        shown = table.rename(columns=DISPLAY_COLUMNS)
+        st.dataframe(shown, use_container_width=True, hide_index=True,
+                     column_config={c: st.column_config.NumberColumn(format="%.2f") for c in amount_cols})
+        download_csv(table, "employee_monthly_salary")
+        st.caption("Earnings are taken from EAMOUNT and deductions from DAMOUNT of salary details. Net Salary = Total Earning − Total Deduction.")
 
 elif page=="Missing Salary Details":
     names = emp[["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "DOJ", "ACTIVE_HEADCOUNT"]].drop_duplicates(EMPLOYEE_KEYS)
@@ -1131,4 +1175,3 @@ elif page=="Rejoining Details":
         cols=["COMPANY","EMPCODE","EMPNAME","MATCH_METHOD","AADHAAR_MASKED","PAN_MASKED","ZONE","BRANCH","DEPARTMENT","DOJ","PREVIOUS_COMPANY","PREVIOUS_EMPCODE","PREVIOUS_DOJ","PREVIOUS_LWD","DAYS_BETWEEN","REJOINING_STATUS","STATUS"]
         show_employee_table(shown[cols].sort_values("DOJ",ascending=False))
         download_csv(shown[cols],"hr_rejoining_review")
-
