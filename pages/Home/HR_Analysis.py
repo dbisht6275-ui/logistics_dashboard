@@ -151,6 +151,7 @@ def build_monthly_salary_sql():
 SELECT
     '{company}' AS COMPANY, sd.employeeid AS EMPLOYEEID,
     sd.salarymonth AS SALARYMONTH, sd.salaryyear AS SALARYYEAR,
+    ISNULL(sh.paiddays, 0) AS PAIDDAYS,
 {earnings},
     SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END) AS [TOTAL EARNING],
 {deductions},
@@ -158,8 +159,14 @@ SELECT
     SUM(CASE WHEN shm.earningdeduction = 'E' THEN sd.eamount ELSE 0 END)
   - SUM(CASE WHEN shm.earningdeduction = 'D' THEN sd.damount ELSE 0 END) AS [NET SALARY]
 FROM {db}..salarydetail sd
+-- One PAIDDAYS value per employee-month: aggregated first so a repeated SALARYHEAD row cannot double the amounts.
+LEFT JOIN (
+    SELECT employeeid, salarymonth, salaryyear, MAX(paiddays) AS paiddays
+    FROM {db}..salaryhead
+    GROUP BY employeeid, salarymonth, salaryyear
+) sh ON sh.employeeid = sd.employeeid AND sh.salarymonth = sd.salarymonth AND sh.salaryyear = sd.salaryyear
 INNER JOIN {db}..salaryheadmast shm ON shm.salaryheadid = sd.salaryheadid
-GROUP BY sd.employeeid, sd.salarymonth, sd.salaryyear""")
+GROUP BY sd.employeeid, sd.salarymonth, sd.salaryyear, sh.paiddays""")
     return "\nUNION ALL\n".join(selects)
 
 
@@ -230,7 +237,7 @@ def prepare_monthly_salary(df):
     so a row is never dropped or shifted because of date parsing."""
     x = df.copy()
     x["EMPLOYEEID"] = x["EMPLOYEEID"].astype(str).str.strip()
-    amount_cols = EARNING_COLUMN_NAMES + DEDUCTION_COLUMN_NAMES + MONTHLY_TOTAL_COLUMNS
+    amount_cols = ["PAIDDAYS"] + EARNING_COLUMN_NAMES + DEDUCTION_COLUMN_NAMES + MONTHLY_TOTAL_COLUMNS
     x[amount_cols] = x[amount_cols].apply(pd.to_numeric, errors="coerce").fillna(0)
 
     raw_year = x["SALARYYEAR"].astype(str).str.strip()
@@ -492,7 +499,7 @@ DISPLAY_COLUMNS = {
     "DATEOFLEAVING": "Last Working Date", "STATUS": "Employee Status",
     "ACTIVE_HEADCOUNT": "Active Employee",
     "GROSS_SALARY": "Monthly Gross Salary", "HAS_CURRENT_STRUCTURE": "Salary Details Available",
-    "SALARY_MONTH_LABEL": "Salary Month", "FROMDT": "Salary Start Date", "TODT": "Salary End Date",
+    "SALARY_MONTH_LABEL": "Salary Month", "PAIDDAYS": "Paid Days", "FROMDT": "Salary Start Date", "TODT": "Salary End Date",
     "INCREASE_AMOUNT": "Salary Change (Amount)", "INCREASE_PERCENT": "Salary Change (%)",
     "PREVIOUS_EMPCODE": "Previous Employee Code", "PREVIOUS_DOJ": "Previous Joining Date",
     "PREVIOUS_LWD": "Previous Last Working Date", "DAYS_BETWEEN": "Days Between Jobs",
@@ -1531,9 +1538,9 @@ elif page=="Monthly Salary":
             st.markdown('<div class="hr-section-header">Employee-wise Monthly Salary</div>', unsafe_allow_html=True)
             hide_zero = st.checkbox("Hide salary heads that are zero for all rows shown", value=True, key="monthly_salary_hide_zero")
             info_cols = ["COMPANY", "EMPLOYEEID", "EMPCODE", "EMPNAME", "ZONE", "BRANCH", "DEPARTMENT", "SALARY_MONTH_LABEL"]
-            amount_cols = EARNING_COLUMN_NAMES + ["TOTAL EARNING"] + DEDUCTION_COLUMN_NAMES + ["TOTAL DEDUCTION", "NET SALARY"]
+            amount_cols = ["PAIDDAYS"] + EARNING_COLUMN_NAMES + ["TOTAL EARNING"] + DEDUCTION_COLUMN_NAMES + ["TOTAL DEDUCTION", "NET SALARY"]
             if hide_zero:
-                amount_cols = [c for c in amount_cols if c in MONTHLY_TOTAL_COLUMNS or view[c].ne(0).any()]
+                amount_cols = [c for c in amount_cols if c in MONTHLY_TOTAL_COLUMNS or c == "PAIDDAYS" or view[c].ne(0).any()]
             table = view[info_cols + amount_cols]
             number_config = {c: st.column_config.NumberColumn(format="%.2f") for c in amount_cols}
 
