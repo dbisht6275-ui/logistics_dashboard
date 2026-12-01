@@ -6,7 +6,6 @@ from html import escape as esc
 from datetime import date, timedelta
 from database import get_engine
 
-
 # ============================================================
 # DATA
 # ============================================================
