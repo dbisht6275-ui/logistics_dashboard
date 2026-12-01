@@ -1,0 +1,239 @@
+import streamlit as st
+import pandas as pd
+
+from html import escape as esc
+
+from datetime import date, timedelta
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
+
+
+# ============================================================
+# DATA
+# ============================================================
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_vendor_route_data(from_date, to_date) -> pd.DataFrame:
+    with get_vr_engine().connect() as conn:
+        return pd.read_sql(
+            VENDOR_ROUTE_SQL, conn,
+            params={"from_date": from_date, "to_date": to_date},
+        )
+
+
+def nm(s) -> str:
+    return " ".join(str(s or "").split())
+
+
+def clean_dest(s) -> str:
+    seen = []
+    for p in str(s or "").split(","):
+        p = nm(p)
+        if p and p not in seen:
+            seen.append(p)
+    return ", ".join(seen)
+
+
+def prepare(df: pd.DataFrame) -> pd.DataFrame:
+    d = pd.DataFrame({
+        "z": df["ZONE"].map(nm),
+        "b": df["BRANCH"].map(nm),
+        "d": df["DESTINATION"].map(clean_dest),
+        "v": df["VENDNAME"].map(nm),
+        "a": pd.to_numeric(df["LHCAMT"], errors="coerce").fillna(0),
+        "p": pd.to_numeric(df["PENDING_BAL"], errors="coerce").fillna(0),
+    })
+    d["k"] = d["b"] + ">" + d["d"]
+    return d
+
+
+def build(d: pd.DataFrame):
+    routes = {}
+    vendors = {}
+    for r in d.itertuples(index=False):
+        R = routes.setdefault(r.k, dict(k=r.k, b=r.b, d=r.d, z=r.z, n=0, a=0.0, p=0.0, v={}))
+        R["n"] += 1; R["a"] += r.a; R["p"] += r.p
+        R["v"][r.v] = R["v"].get(r.v, 0) + 1
+        V = vendors.setdefault(r.v, dict(v=r.v, n=0, a=0.0, p=0.0, r={}))
+        V["n"] += 1; V["a"] += r.a; V["p"] += r.p
+        V["r"][r.k] = dict(b=r.b, d=r.d, n=V["r"].get(r.k, {}).get("n", 0) + 1)
+    return list(routes.values()), list(vendors.values())
+
+
+def inr(n) -> str:
+    return "₹" + f"{round(n):,}"
+
+
+# ============================================================
+# STYLE
+# ============================================================
+
+CSS = """
+<style>
+.vr-h1{font-size:32px;font-weight:800;color:#14232e;margin:0 0 2px}
+.vr-sub{color:#5b6b77;margin:0 0 14px;font-size:14px}
+.vr-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.vr-st{background:#fff;border:1px solid #d9e1e6;border-radius:8px;padding:10px 14px}
+.vr-st b{display:block;font-size:26px;line-height:1.1;color:#14232e}
+.vr-st span{color:#5b6b77;font-size:13px}
+.vr-wrap{overflow-x:auto;background:#fff;border:1px solid #d9e1e6;border-radius:8px}
+.vr-wrap table{border-collapse:collapse;width:100%;min-width:760px}
+.vr-wrap th{text-align:left;font-weight:600;color:#5b6b77;font-size:13px;padding:10px 12px;
+            border-bottom:1px solid #d9e1e6;background:#f2f5f7}
+.vr-wrap td{padding:10px 12px;border-bottom:1px solid #d9e1e6;vertical-align:top;font-size:14px}
+.vr-n{text-align:right;white-space:nowrap}
+.vr-rt{font-weight:600}.vr-rt i{font-style:normal;color:#0b6e8a;margin:0 4px}
+.vr-zn{color:#5b6b77;font-size:12px}
+.vr-chip{display:inline-block;background:#e3f1f5;color:#0b6e8a;border-radius:5px;padding:2px 8px;
+         margin:0 4px 4px 0;font-size:13px;font-weight:500}
+.vr-chip em{font-style:normal;opacity:.75;margin-left:4px}
+.vr-bd{display:inline-block;background:#fdf0dc;color:#9a4a05;border-radius:5px;padding:1px 7px;
+       font-size:12px;font-weight:600;margin-left:6px}
+.vr-pd{color:#b42318;font-weight:600}
+.vr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.vr-vc{background:#fff;border:1px solid #d9e1e6;border-radius:8px;padding:14px}
+.vr-vc h3{margin:0 0 2px;font-size:18px;font-weight:700;color:#14232e}
+.vr-vc .m{color:#5b6b77;font-size:13px;margin-bottom:8px}
+.vr-vc ul{margin:0;padding-left:18px}.vr-vc li{margin:2px 0;font-size:14px}
+.vr-empty{padding:28px;text-align:center;color:#5b6b77;background:#fff;border:1px solid #d9e1e6;border-radius:8px}
+</style>
+"""
+
+
+# ============================================================
+# RENDER
+# ============================================================
+
+def render_stats(routes, vendors, d):
+    items = [
+        (f"{len(routes):,}", "Total routes"),
+        (f"{len(vendors):,}", "Total vendors"),
+        (f"{len(d):,}", "Total LHC"),
+        (f"{sum(1 for r in routes if len(r['v']) > 1):,}", "Multi-vendor routes"),
+        (inr(d["p"].sum()), "Pending balance"),
+    ]
+    st.markdown(
+        "<div class='vr-stats'>" + "".join(
+            f"<div class='vr-st'><b>{esc(a)}</b><span>{b}</span></div>" for a, b in items
+        ) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_route_view(fr):
+    if not fr:
+        st.markdown("<div class='vr-empty'>Is filter me koi route nahi mila. "
+                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        return
+    rows = []
+    for r in fr:
+        badge = f"<span class='vr-bd'>{len(r['v'])} vendors</span>" if len(r["v"]) > 1 else ""
+        chips = "".join(
+            f"<span class='vr-chip'>{esc(v)}<em>×{n}</em></span>" for v, n in r["v"].items()
+        )
+        pend = f"<td class='vr-n vr-pd'>{inr(r['p'])}</td>" if r["p"] > 0 else "<td class='vr-n'>–</td>"
+        rows.append(
+            f"<tr><td><div class='vr-rt'>{esc(r['b'])}<i>→</i>{esc(r['d'])}{badge}</div>"
+            f"<div class='vr-zn'>{esc(r['z'])}</div></td><td>{chips}</td>"
+            f"<td class='vr-n'>{r['n']}</td><td class='vr-n'>{inr(r['a'])}</td>{pend}</tr>"
+        )
+    st.markdown(
+        "<div class='vr-wrap'><table><thead><tr><th>Route (branch → destination)</th>"
+        "<th>Vendor</th><th class='vr-n'>LHC</th><th class='vr-n'>LHC amount</th>"
+        "<th class='vr-n'>Pending</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_vendor_view(vendors, keys):
+    fv = []
+    for V in vendors:
+        rl = [(k, x) for k, x in V["r"].items() if k in keys]
+        if rl:
+            fv.append({**V, "rl": rl})
+    fv.sort(key=lambda V: (-V["n"], V["v"]))
+    if not fv:
+        st.markdown("<div class='vr-empty'>Is filter me koi vendor nahi mila. "
+                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        return
+    cards = []
+    for V in fv:
+        pend = f" · <span class='vr-pd'>pending {inr(V['p'])}</span>" if V["p"] > 0 else ""
+        lis = "".join(
+            f"<li>{esc(x['b'])} → {esc(x['d'])} <span class='vr-zn'>×{x['n']}</span></li>"
+            for _, x in V["rl"]
+        )
+        cards.append(
+            f"<div class='vr-vc'><h3>{esc(V['v'])}</h3><div class='m'>{len(V['rl'])} route · "
+            f"{V['n']} LHC · {inr(V['a'])}{pend}</div><ul>{lis}</ul></div>"
+        )
+    st.markdown("<div class='vr-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
+
+
+# ============================================================
+# PAGE
+# ============================================================
+
+def render_vendor_route_dashboard():
+    st.markdown(CSS, unsafe_allow_html=True)
+    st.markdown(
+        "<div class='vr-h1'>Vendor route dashboard</div>"
+        "<p class='vr-sub'>Kaun sa vendor kis route par chal raha hai. "
+        "Route ka matlab: Branch se Destination.</p>",
+        unsafe_allow_html=True,
+    )
+
+    today = date.today()
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    period = c1.date_input("LHC date range", value=(today - timedelta(days=7), today),
+                           format="DD/MM/YYYY", key="vr_period")
+    run = c2.button("Run", use_container_width=True, key="vr_run")
+
+    if not (isinstance(period, (tuple, list)) and len(period) == 2):
+        st.info("From aur To dono dates select karein.")
+        return
+
+    if "vr_raw" not in st.session_state or run:
+        try:
+            with st.spinner("Data load ho raha hai..."):
+                st.session_state["vr_raw"] = load_vendor_route_data(*period)
+        except Exception as exc:
+            st.error("SQL Server se data load nahi ho paya.")
+            st.exception(exc)
+            return
+
+    raw = st.session_state.get("vr_raw")
+    if raw is None or raw.empty:
+        st.warning("Is date range me koi data nahi mila.")
+        return
+
+    d = prepare(raw)
+    routes, vendors = build(d)
+    render_stats(routes, vendors, d)
+
+    f1, f2, f3, f4 = st.columns([3, 2, 2.4, 2.2], vertical_alignment="bottom")
+    q = f1.text_input("Search", placeholder="Vendor, branch ya destination search karein",
+                      label_visibility="collapsed", key="vr_q").lower().strip()
+    zones = ["Saare zones"] + sorted({z for z in d["z"] if z})
+    zs = f2.selectbox("Zone", zones, label_visibility="collapsed", key="vr_z")
+    view = f3.radio("View", ["Route se vendor", "Vendor ke routes"], horizontal=True,
+                    label_visibility="collapsed", key="vr_view")
+    mv = f4.checkbox("Sirf multi-vendor routes", key="vr_mv")
+
+    def ok(r):
+        return (
+            (zs == "Saare zones" or r["z"] == zs)
+            and (not mv or len(r["v"]) > 1)
+            and (not q or q in (r["b"] + " " + r["d"] + " " + " ".join(r["v"])).lower())
+        )
+
+    fr = sorted((r for r in routes if ok(r)), key=lambda r: (r["b"], r["d"]))
+
+    if view == "Route se vendor":
+        render_route_view(fr)
+    else:
+        render_vendor_view(vendors, {r["k"] for r in fr})
+
+
+if __name__ == "__main__":
+    render_vendor_route_dashboard()
