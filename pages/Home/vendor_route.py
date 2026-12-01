@@ -133,8 +133,8 @@ SELECT DISTINCT
     AG.ISAGENCY, BR.ZONENAME AS ZONE, BR.HUBNAME AS CIRCLE, BR.STNNAME AS BRANCH,
     DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE, VM.REGNO,
     VT.TYPENAME AS VEHICLTYPE, LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE,
-    VD.PANNO, VD.GSTNO, VD.VENDNAME, (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
-    LB.LHCAMOUNT AS GROSS_LHCAMT,
+    VD.PANNO, VD.GSTNO, VD.VENDNAME, HIRE.HIREAMOUNT,
+    (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
     AR.ARRDT, LB.ADVANCE, (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
     ISNULL(P.IOCL_ADV, 0) AS IOCL_ADV,
     P.IOCL_ADV_DT,
@@ -174,6 +174,15 @@ OUTER APPLY
     FROM VIEWALLCOMPANIESVEHICLEARRIVAL A
     WHERE A.LHCNO = LH.LHCNO
 ) AS AR
+OUTER APPLY
+(
+    SELECT SUM(TRY_CONVERT(DECIMAL(18,2), LE.AMOUNT)) AS HIREAMOUNT
+    FROM LHCEXPENSE LE
+    INNER JOIN MFEXPENSEMAST ME ON ME.MFEXPCODE = LE.MFEXPCODE
+    WHERE LE.LHCNO = LH.LHCNO
+      AND ISNULL(LE.CANCEL, 'N') <> 'Y'
+      AND ME.MFEXPNAME = 'VEHICLE HIRE COST'
+) AS HIRE
 WHERE LH.LHCDT >= :from_date
     AND LH.LHCDT < DATEADD(DAY, 1, CAST(:to_date AS date))
     AND (LB.LHCAMOUNT - LH.TDSAMOUNT) > 0
@@ -228,7 +237,7 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
         "vehicle_type": df["VEHICLTYPE"].map(nm),
         "lhc": df["LHCNO"].map(nm).str.upper(),
         "lhc_date": df["LHCDT"],
-        "gross": pd.to_numeric(df["GROSS_LHCAMT"], errors="coerce"),
+        "hire": pd.to_numeric(df["HIREAMOUNT"], errors="coerce"),
         "paid": pd.to_numeric(df["TOT_PAID"], errors="coerce"),
         "age": pd.to_numeric(df["BAL_PENDING_DAYS"], errors="coerce"),
         "registration": df["REGNO"].map(
@@ -462,24 +471,25 @@ def render_vendor_route_dashboard():
         return
 
     if (
-        "vr_raw_with_gross" not in st.session_state
+        "vr_raw_with_hire" not in st.session_state
         or st.session_state.get("vr_loaded_period") != tuple(period)
         or run
     ):
         try:
             with st.spinner("Loading vendor route data..."):
-                st.session_state["vr_raw_with_gross"] = load_vendor_route_data(*period)
+                st.session_state["vr_raw_with_hire"] = load_vendor_route_data(*period)
                 st.session_state["vr_loaded_period"] = tuple(period)
         except Exception as exc:
             st.error("Could not load data from SQL Server.")
             st.exception(exc)
             return
 
-    raw = st.session_state.get("vr_raw_with_gross")
+    raw = st.session_state.get("vr_raw_with_hire")
     if raw is None or raw.empty:
         st.warning("No records found for this date range.")
         return
 
+    raw = raw.reset_index(drop=True)
     d = prepare(raw)
     d = filter_options(zone_col, d, "z", "Zone", "vr_zone_filter")
     d = filter_options(branch_col, d, "b", "Branch (From)", "vr_from_branch")
@@ -506,10 +516,9 @@ def render_vendor_route_dashboard():
     views = [
         "🛣️ Vendors by Route", "👥 Routes by Vendor", "🚚 Vehicles by Vendor",
         "💰 Rate Comparison", "🔀 Vendor Dependency", "📅 Pending Aging",
-        "📋 LHC Details", "📊 Bid vs Actual",
+        "📋 LHC Details",
     ]
-    admin = str(st.session_state.get("role", "")).lower() == "admin"
-    view = st.radio("View", views if admin else views[:-1], horizontal=True, key="vr_view_insights")
+    view = st.radio("View", views, horizontal=True, key="vr_view_insights")
     if view == views[0]:
         render_route_view(sorted(routes, key=lambda route: (route["b"], route["d"])))
     elif view == views[1]:
@@ -517,9 +526,13 @@ def render_vendor_route_dashboard():
     elif view == views[2]:
         render_vehicle_insight(d)
     elif view == views[6]:
-        render_lhc_details(d)
+        render_lhc_details(raw.loc[d.index])
+    elif view == views[3]:
+        render_rate_comparison(d)
     else:
-        trips = d.loc[d["lhc"].ne("")].drop_duplicates()
+        trips = d.loc[d["lhc"].ne("")].drop_duplicates(
+            subset=d.columns.difference(["hire"])
+        )
         conflicts = trips["lhc"].duplicated(keep=False)
         if conflicts.any():
             st.caption(
@@ -527,14 +540,10 @@ def render_vendor_route_dashboard():
                 "with conflicting records from this calculation. They are visible in LHC Details."
             )
         trips = trips.loc[~conflicts]
-        if view == views[3]:
-            render_rate_comparison(trips)
-        elif view == views[4]:
+        if view == views[4]:
             render_vendor_dependency(trips)
-        elif view == views[5]:
-            render_pending_aging(trips)
         else:
-            render_bid_comparison(trips)
+            render_pending_aging(trips)
 
 
 def filter_options(column, data, field, label, key):
@@ -618,7 +627,7 @@ def show_insight_table(frame, currency=(), percentages=()):
         st.info("No records match the selected filters.")
         return
     config = {
-        name: st.column_config.NumberColumn(format="₹%d") for name in currency
+        name: st.column_config.NumberColumn(format="₹%.2f") for name in currency
     }
     config.update({
         name: st.column_config.NumberColumn(format="%.1f%%") for name in percentages
@@ -626,27 +635,36 @@ def show_insight_table(frame, currency=(), percentages=()):
     st.dataframe(frame, hide_index=True, use_container_width=True, column_config=config)
 
 
-def render_rate_comparison(trips):
-    st.caption("Compare gross LHC hire before TDS within the same route and vehicle type.")
-    rated = filter_options(st, trips.loc[trips["gross"].gt(0)], "route", "Compare route", "vr_rate_route")
+def render_rate_comparison(data):
+    st.caption("Rates use Vehicle Hire Cost (HIREAMOUNT) by route and vehicle type.")
+    fields = ["lhc", "route", "vehicle_type", "vendor_code", "v", "hire"]
+    trips = data.loc[data["lhc"].ne(""), fields].drop_duplicates()
+    conflicts = trips["lhc"].duplicated(keep=False)
+    if conflicts.any():
+        st.caption(
+            f"Skipped {trips.loc[conflicts, 'lhc'].nunique():,} LHCs with conflicting rate records."
+        )
+    eligible = trips.loc[~conflicts & trips["hire"].gt(0) & trips["vehicle_type"].ne("")]
+    rated = filter_options(st, eligible, "route", "Compare route", "vr_rate_route")
     rated = filter_options(st, rated, "vehicle_type", "Compare vehicle type", "vr_rate_type")
     comparison = (
-        rated.loc[rated["vehicle_type"].ne("")]
+        rated
         .groupby(["route", "vehicle_type", "vendor_code", "v"], as_index=False)
         .agg(
             **{
                 "LHC Count": ("lhc", "size"),
-                "Average Hire": ("gross", "mean"),
-                "Median Hire": ("gross", "median"),
-                "Lowest Hire": ("gross", "min"),
-                "Highest Hire": ("gross", "max"),
+                "Total Hire": ("hire", "sum"),
+                "Average Hire": ("hire", "mean"),
+                "Median Hire": ("hire", "median"),
+                "Lowest Hire": ("hire", "min"),
+                "Highest Hire": ("hire", "max"),
             }
         )
         .rename(columns={"route": "Route", "vehicle_type": "Vehicle Type",
                          "vendor_code": "Vendor Code", "v": "Vendor"})
         .sort_values(["Route", "Vehicle Type", "Median Hire"])
     )
-    show_insight_table(comparison, ("Average Hire", "Median Hire", "Lowest Hire", "Highest Hire"))
+    show_insight_table(comparison, ("Total Hire", "Average Hire", "Median Hire", "Lowest Hire", "Highest Hire"))
 
 
 def render_vendor_dependency(trips):
@@ -694,19 +712,9 @@ def render_pending_aging(trips):
     show_insight_table(result, (*buckets, "Total Pending"))
 
 
-def render_lhc_details(data):
-    details = data.rename(columns={
-        "lhc": "LHC No", "lhc_date": "LHC Date", "z": "Zone",
-        "b": "Branch", "d": "Destination", "vendor_code": "Vendor Code",
-        "v": "Vendor", "registration": "Registration", "vehicle_type": "Vehicle Type",
-        "gross": "Gross Hire", "a": "Hire After TDS", "paid": "Paid",
-        "p": "Pending", "age": "Days Since LHC",
-    })[[
-        "LHC No", "LHC Date", "Zone", "Branch", "Destination", "Vendor Code",
-        "Vendor", "Registration", "Vehicle Type", "Gross Hire", "Hire After TDS",
-        "Paid", "Pending", "Days Since LHC",
-    ]].drop_duplicates().sort_values(["LHC Date", "LHC No"], ascending=[False, True])
-    show_insight_table(details, ("Gross Hire", "Hire After TDS", "Paid", "Pending"))
+def render_lhc_details(details):
+    # Show the SQL result with its original column names, values and row granularity.
+    show_insight_table(details)
     if details.empty:
         return
     try:
@@ -742,55 +750,6 @@ def export_lhc_excel(details):
     buffer = BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
-
-
-def render_bid_comparison(trips):
-    st.caption(
-        "Upload winning bids with confirmed LHC numbers and pre-TDS rates. "
-        "Variance = Gross LHC Hire − Winning Bid Rate."
-    )
-    st.download_button(
-        "Download Bid CSV Template", "LHCNO,WINNING_BID_RATE\n",
-        "winning_bid_template.csv", "text/csv",
-    )
-    uploaded = st.file_uploader("Winning bids CSV", type=["csv"], key="vr_bid_csv")
-    if uploaded is None:
-        return
-    try:
-        bids = pd.read_csv(uploaded, dtype=str, encoding="utf-8-sig")
-    except (UnicodeError, ValueError) as exc:
-        st.error(f"Could not read the bid CSV: {exc}")
-        return
-    bids.columns = bids.columns.str.strip().str.upper()
-    if not {"LHCNO", "WINNING_BID_RATE"}.issubset(bids.columns):
-        st.error("CSV must contain LHCNO and WINNING_BID_RATE.")
-        return
-    bids = bids.rename(columns={"LHCNO": "lhc", "WINNING_BID_RATE": "Winning Bid Rate"})
-    bids["lhc"] = bids["lhc"].map(nm).str.upper()
-    bids["Winning Bid Rate"] = pd.to_numeric(bids["Winning Bid Rate"], errors="coerce")
-    valid = bids["lhc"].ne("") & bids["Winning Bid Rate"].between(0, float("inf"), inclusive="neither")
-    if not valid.all():
-        st.warning(f"Skipped {(~valid).sum():,} rows with a missing LHC number or invalid bid rate.")
-    bids = bids.loc[valid, ["lhc", "Winning Bid Rate"]].drop_duplicates()
-    conflicts = bids["lhc"].duplicated(keep=False)
-    if conflicts.any():
-        st.warning(f"Skipped {bids.loc[conflicts, 'lhc'].nunique():,} LHCs with conflicting bid rates.")
-    bids = bids.loc[~conflicts]
-    compared = trips.loc[trips["gross"].gt(0)].merge(bids, on="lhc", validate="one_to_one")
-    st.caption(f"Matched {len(compared):,} of {len(bids):,} valid uploaded LHC numbers in the filtered data.")
-    compared["Variance"] = compared["gross"] - compared["Winning Bid Rate"]
-    compared["Variance %"] = 100 * compared["Variance"] / compared["Winning Bid Rate"]
-    result = compared.rename(columns={
-        "lhc": "LHC No", "route": "Route", "v": "Vendor",
-        "vehicle_type": "Vehicle Type", "gross": "Gross LHC Hire",
-    })[[
-        "LHC No", "Route", "Vendor", "Vehicle Type", "Winning Bid Rate",
-        "Gross LHC Hire", "Variance", "Variance %",
-    ]]
-    show_insight_table(
-        result.sort_values("Variance", ascending=False),
-        ("Winning Bid Rate", "Gross LHC Hire", "Variance"), ("Variance %",),
-    )
 
 
 def show_vendor_route():
