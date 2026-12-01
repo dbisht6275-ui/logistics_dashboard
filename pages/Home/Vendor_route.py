@@ -235,5 +235,5 @@ def render_vendor_route_dashboard():
         render_vendor_view(vendors, {r["k"] for r in fr})
 
 
-if __name__ == "__main__":
-    render_vendor_route_dashboard()
+# app.py entry point
+show_vendor_route = render_vendor_route_dashboard
