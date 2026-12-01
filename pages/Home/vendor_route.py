@@ -1,3 +1,5 @@
+from io import BytesIO
+
 import streamlit as st
 import pandas as pd
 
@@ -132,6 +134,7 @@ SELECT DISTINCT
     DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE, VM.REGNO,
     VT.TYPENAME AS VEHICLTYPE, LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE,
     VD.PANNO, VD.GSTNO, VD.VENDNAME, (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
+    LB.LHCAMOUNT AS GROSS_LHCAMT,
     AR.ARRDT, LB.ADVANCE, (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
     ISNULL(P.IOCL_ADV, 0) AS IOCL_ADV,
     P.IOCL_ADV_DT,
@@ -197,7 +200,7 @@ def get_vendor_route_engine():
 def load_vendor_route_data(from_date, to_date) -> pd.DataFrame:
     with get_vendor_route_engine().connect() as conn:
         return pd.read_sql_query(
-            text(VENDOR_ROUTE_SQL), conn,
+            text(VENDOR_ROUTE_SQL.strip()), conn,
             params={"from_date": from_date, "to_date": to_date},
         )
 
@@ -223,6 +226,11 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
         "v": df["VENDNAME"].map(nm),
         "vendor_code": df["PAIDTOVENDCODE"].map(nm),
         "vehicle_type": df["VEHICLTYPE"].map(nm),
+        "lhc": df["LHCNO"].map(nm).str.upper(),
+        "lhc_date": df["LHCDT"],
+        "gross": pd.to_numeric(df["GROSS_LHCAMT"], errors="coerce"),
+        "paid": pd.to_numeric(df["TOT_PAID"], errors="coerce"),
+        "age": pd.to_numeric(df["BAL_PENDING_DAYS"], errors="coerce"),
         "registration": df["REGNO"].map(
             lambda value: "".join(char for char in nm(value).upper() if char.isalnum())
         ),
@@ -230,6 +238,7 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
         "p": pd.to_numeric(df["PENDING_BAL"], errors="coerce").fillna(0),
     })
     d["k"] = d["b"] + ">" + d["d"]
+    d["route"] = d["b"] + " → " + d["d"]
     return d
 
 
@@ -453,20 +462,20 @@ def render_vendor_route_dashboard():
         return
 
     if (
-        "vr_raw" not in st.session_state
+        "vr_raw_with_gross" not in st.session_state
         or st.session_state.get("vr_loaded_period") != tuple(period)
         or run
     ):
         try:
             with st.spinner("Loading vendor route data..."):
-                st.session_state["vr_raw"] = load_vendor_route_data(*period)
+                st.session_state["vr_raw_with_gross"] = load_vendor_route_data(*period)
                 st.session_state["vr_loaded_period"] = tuple(period)
         except Exception as exc:
             st.error("Could not load data from SQL Server.")
             st.exception(exc)
             return
 
-    raw = st.session_state.get("vr_raw")
+    raw = st.session_state.get("vr_raw_with_gross")
     if raw is None or raw.empty:
         st.warning("No records found for this date range.")
         return
@@ -494,15 +503,38 @@ def render_vendor_route_dashboard():
     routes, vendors = build(d)
     render_stats(routes, vendors, d)
 
-    route_tab, vendor_tab, vehicles_tab = st.tabs(
-        ["🛣️ Vendors by Route", "👥 Routes by Vendor", "🚚 Vehicles by Vendor"]
-    )
-    with route_tab:
+    views = [
+        "🛣️ Vendors by Route", "👥 Routes by Vendor", "🚚 Vehicles by Vendor",
+        "💰 Rate Comparison", "🔀 Vendor Dependency", "📅 Pending Aging",
+        "📋 LHC Details", "📊 Bid vs Actual",
+    ]
+    admin = str(st.session_state.get("role", "")).lower() == "admin"
+    view = st.radio("View", views if admin else views[:-1], horizontal=True, key="vr_view_insights")
+    if view == views[0]:
         render_route_view(sorted(routes, key=lambda route: (route["b"], route["d"])))
-    with vendor_tab:
+    elif view == views[1]:
         render_vendor_view(vendors, matching_routes)
-    with vehicles_tab:
+    elif view == views[2]:
         render_vehicle_insight(d)
+    elif view == views[6]:
+        render_lhc_details(d)
+    else:
+        trips = d.loc[d["lhc"].ne("")].drop_duplicates()
+        conflicts = trips["lhc"].duplicated(keep=False)
+        if conflicts.any():
+            st.caption(
+                f"Excluded {trips.loc[conflicts, 'lhc'].nunique():,} LHC numbers "
+                "with conflicting records from this calculation. They are visible in LHC Details."
+            )
+        trips = trips.loc[~conflicts]
+        if view == views[3]:
+            render_rate_comparison(trips)
+        elif view == views[4]:
+            render_vendor_dependency(trips)
+        elif view == views[5]:
+            render_pending_aging(trips)
+        else:
+            render_bid_comparison(trips)
 
 
 def filter_options(column, data, field, label, key):
@@ -543,7 +575,222 @@ def render_vehicle_insight(data):
     if data.empty:
         st.info("No vendors match the selected filters.")
         return
-    st.dataframe(count_vendor_vehicles(data), hide_index=True, use_container_width=True)
+    summary = count_vendor_vehicles(data)
+    show_insight_table(summary)
+    options = list(
+        data.loc[:, ["vendor_code", "v"]]
+        .assign(v=lambda frame: frame["v"].where(frame["vendor_code"].eq(""), ""))
+        .drop_duplicates().itertuples(index=False, name=None)
+    )
+    names = data.drop_duplicates("vendor_code").set_index("vendor_code")["v"].to_dict()
+    selected = st.selectbox(
+        "Vendor vehicle details", [None, *options],
+        format_func=lambda key: (
+            "Select a vendor" if key is None else
+            f"{names[key[0]]} ({key[0]})" if key[0] else (key[1] or "Unknown vendor")
+        ),
+        key="vr_vehicle_drilldown",
+    )
+    if selected is None:
+        return
+    code, name = selected
+    vendor = data["vendor_code"].eq(code)
+    if not code:
+        vendor &= data["v"].eq(name)
+    vehicles = data.loc[vendor & data["registration"].ne("")]
+    detail = vehicles.groupby("registration").agg(
+        **{
+            "Vehicle Type": ("vehicle_type", unique_labels),
+            "LHC Count": ("lhc", lambda values: values[values.ne("")].nunique()),
+            "Routes": ("route", unique_labels),
+            "Last LHC Date": ("lhc_date", "max"),
+        }
+    ).rename_axis("Registration").reset_index()
+    show_insight_table(detail.sort_values(["LHC Count", "Registration"], ascending=[False, True]))
+
+
+def unique_labels(values):
+    return ", ".join(sorted(set(values) - {""}))
+
+
+def show_insight_table(frame, currency=(), percentages=()):
+    if frame.empty:
+        st.info("No records match the selected filters.")
+        return
+    config = {
+        name: st.column_config.NumberColumn(format="₹%d") for name in currency
+    }
+    config.update({
+        name: st.column_config.NumberColumn(format="%.1f%%") for name in percentages
+    })
+    st.dataframe(frame, hide_index=True, use_container_width=True, column_config=config)
+
+
+def render_rate_comparison(trips):
+    st.caption("Compare gross LHC hire before TDS within the same route and vehicle type.")
+    rated = filter_options(st, trips.loc[trips["gross"].gt(0)], "route", "Compare route", "vr_rate_route")
+    rated = filter_options(st, rated, "vehicle_type", "Compare vehicle type", "vr_rate_type")
+    comparison = (
+        rated.loc[rated["vehicle_type"].ne("")]
+        .groupby(["route", "vehicle_type", "vendor_code", "v"], as_index=False)
+        .agg(
+            **{
+                "LHC Count": ("lhc", "size"),
+                "Average Hire": ("gross", "mean"),
+                "Median Hire": ("gross", "median"),
+                "Lowest Hire": ("gross", "min"),
+                "Highest Hire": ("gross", "max"),
+            }
+        )
+        .rename(columns={"route": "Route", "vehicle_type": "Vehicle Type",
+                         "vendor_code": "Vendor Code", "v": "Vendor"})
+        .sort_values(["Route", "Vehicle Type", "Median Hire"])
+    )
+    show_insight_table(comparison, ("Average Hire", "Median Hire", "Lowest Hire", "Highest Hire"))
+
+
+def render_vendor_dependency(trips):
+    st.caption("Leading vendor share of LHCs by route within the selected filters.")
+    counts = trips.groupby(["route", "vendor_code", "v"], as_index=False).agg(
+        **{"Vendor LHCs": ("lhc", "size")}
+    )
+    counts["Vendor"] = [
+        f"{name} ({code})" if code else name for name, code in zip(counts["v"], counts["vendor_code"])
+    ]
+    counts = counts.sort_values(
+        ["route", "Vendor LHCs", "Vendor"], ascending=[True, False, True]
+    )
+    grouped = counts.groupby("route", sort=False)
+    leaders = counts.drop_duplicates("route").set_index("route")
+    result = pd.DataFrame({
+        "Leading Vendor": leaders["Vendor"],
+        "Vendor LHCs": leaders["Vendor LHCs"],
+        "Route LHCs": grouped["Vendor LHCs"].sum(),
+        "Other Vendors": grouped["Vendor"].agg(lambda values: ", ".join(values.iloc[1:])),
+    })
+    result["Leading Share"] = 100 * result["Vendor LHCs"] / result["Route LHCs"]
+    result = result.rename_axis("Route").reset_index()
+    show_insight_table(
+        result.sort_values(["Leading Share", "Route LHCs"], ascending=False),
+        percentages=("Leading Share",),
+    )
+
+
+def render_pending_aging(trips):
+    st.caption("Positive pending balances grouped by days since LHC date.")
+    open_trips = trips.loc[trips["p"].gt(0)].copy()
+    labels = ["0–7", "8–15", "16–30", "31+"]
+    open_trips["bucket"] = pd.cut(
+        open_trips["age"], [-1, 7, 15, 30, float("inf")], labels=labels
+    ).astype(object).fillna("Unknown")
+    buckets = [*labels, "Unknown"]
+    amounts = open_trips.pivot_table(
+        index=["vendor_code", "v"], columns="bucket", values="p",
+        aggfunc="sum", fill_value=0,
+    ).reindex(columns=buckets, fill_value=0)
+    amounts["Total Pending"] = amounts.sum(axis=1)
+    result = amounts.sort_values("Total Pending", ascending=False).reset_index()
+    result = result.rename(columns={"vendor_code": "Vendor Code", "v": "Vendor"})
+    show_insight_table(result, (*buckets, "Total Pending"))
+
+
+def render_lhc_details(data):
+    details = data.rename(columns={
+        "lhc": "LHC No", "lhc_date": "LHC Date", "z": "Zone",
+        "b": "Branch", "d": "Destination", "vendor_code": "Vendor Code",
+        "v": "Vendor", "registration": "Registration", "vehicle_type": "Vehicle Type",
+        "gross": "Gross Hire", "a": "Hire After TDS", "paid": "Paid",
+        "p": "Pending", "age": "Days Since LHC",
+    })[[
+        "LHC No", "LHC Date", "Zone", "Branch", "Destination", "Vendor Code",
+        "Vendor", "Registration", "Vehicle Type", "Gross Hire", "Hire After TDS",
+        "Paid", "Pending", "Days Since LHC",
+    ]].drop_duplicates().sort_values(["LHC Date", "LHC No"], ascending=[False, True])
+    show_insight_table(details, ("Gross Hire", "Hire After TDS", "Paid", "Pending"))
+    if details.empty:
+        return
+    try:
+        workbook = export_lhc_excel(details)
+    except ImportError:
+        st.info("Excel export requires the openpyxl package.")
+        return
+    st.download_button(
+        "Download LHC Details (Excel)", workbook, "vendor_route_lhc_details.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=16)
+def export_lhc_excel(details):
+    from openpyxl import Workbook
+    from openpyxl.utils.dataframe import dataframe_to_rows
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("LHC Details")
+    sheet.freeze_panes = "A2"
+    # Explicit text cells preserve identifiers and prevent spreadsheet formulas.
+    from openpyxl.cell import WriteOnlyCell
+    safe_details = details.astype(object).where(details.notna(), None)
+    for row in dataframe_to_rows(safe_details, index=False, header=True):
+        cells = []
+        for value in row:
+            cell = WriteOnlyCell(sheet, value=value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+            cells.append(cell)
+        sheet.append(cells)
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def render_bid_comparison(trips):
+    st.caption(
+        "Upload winning bids with confirmed LHC numbers and pre-TDS rates. "
+        "Variance = Gross LHC Hire − Winning Bid Rate."
+    )
+    st.download_button(
+        "Download Bid CSV Template", "LHCNO,WINNING_BID_RATE\n",
+        "winning_bid_template.csv", "text/csv",
+    )
+    uploaded = st.file_uploader("Winning bids CSV", type=["csv"], key="vr_bid_csv")
+    if uploaded is None:
+        return
+    try:
+        bids = pd.read_csv(uploaded, dtype=str, encoding="utf-8-sig")
+    except (UnicodeError, ValueError) as exc:
+        st.error(f"Could not read the bid CSV: {exc}")
+        return
+    bids.columns = bids.columns.str.strip().str.upper()
+    if not {"LHCNO", "WINNING_BID_RATE"}.issubset(bids.columns):
+        st.error("CSV must contain LHCNO and WINNING_BID_RATE.")
+        return
+    bids = bids.rename(columns={"LHCNO": "lhc", "WINNING_BID_RATE": "Winning Bid Rate"})
+    bids["lhc"] = bids["lhc"].map(nm).str.upper()
+    bids["Winning Bid Rate"] = pd.to_numeric(bids["Winning Bid Rate"], errors="coerce")
+    valid = bids["lhc"].ne("") & bids["Winning Bid Rate"].between(0, float("inf"), inclusive="neither")
+    if not valid.all():
+        st.warning(f"Skipped {(~valid).sum():,} rows with a missing LHC number or invalid bid rate.")
+    bids = bids.loc[valid, ["lhc", "Winning Bid Rate"]].drop_duplicates()
+    conflicts = bids["lhc"].duplicated(keep=False)
+    if conflicts.any():
+        st.warning(f"Skipped {bids.loc[conflicts, 'lhc'].nunique():,} LHCs with conflicting bid rates.")
+    bids = bids.loc[~conflicts]
+    compared = trips.loc[trips["gross"].gt(0)].merge(bids, on="lhc", validate="one_to_one")
+    st.caption(f"Matched {len(compared):,} of {len(bids):,} valid uploaded LHC numbers in the filtered data.")
+    compared["Variance"] = compared["gross"] - compared["Winning Bid Rate"]
+    compared["Variance %"] = 100 * compared["Variance"] / compared["Winning Bid Rate"]
+    result = compared.rename(columns={
+        "lhc": "LHC No", "route": "Route", "v": "Vendor",
+        "vehicle_type": "Vehicle Type", "gross": "Gross LHC Hire",
+    })[[
+        "LHC No", "Route", "Vendor", "Vehicle Type", "Winning Bid Rate",
+        "Gross LHC Hire", "Variance", "Variance %",
+    ]]
+    show_insight_table(
+        result.sort_values("Variance", ascending=False),
+        ("Winning Bid Rate", "Gross LHC Hire", "Variance"), ("Variance %",),
+    )
 
 
 def show_vendor_route():
