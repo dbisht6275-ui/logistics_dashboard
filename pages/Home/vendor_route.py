@@ -1,11 +1,15 @@
-from datetime import date, timedelta
-from html import escape
-
-import pandas as pd
 import streamlit as st
+import pandas as pd
+
+from html import escape as esc
+
+from datetime import date, timedelta
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
+# ============================================================
+# DATA
+# ============================================================
 
 VENDOR_ROUTE_SQL = """
 ;WITH PAYMENT_DATA AS
@@ -13,14 +17,12 @@ VENDOR_ROUTE_SQL = """
     SELECT
         PD.LHCNO,
         SUM(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606'
-                AND PH.ADVANCE = 'Y'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'Y'
             THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
             ELSE 0
         END) AS IOCL_ADV,
         MAX(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606'
-                AND PH.ADVANCE = 'Y'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'Y'
             THEN PH.ADVICEDATE
         END) AS IOCL_ADV_DT,
         SUM(CASE
@@ -42,25 +44,21 @@ VENDOR_ROUTE_SQL = """
             THEN CN.PAYMENTDT
         END) AS CASH_ADV_DT,
         SUM(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606')
-                AND PH.ADVANCE = 'Y'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'Y'
             THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
             ELSE 0
         END) AS JRNL_ADV,
         MAX(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606')
-                AND PH.ADVANCE = 'Y'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'Y'
             THEN CN.PAYMENTDT
         END) AS JRNL_ADV_DT,
         SUM(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606'
-                AND PH.ADVANCE = 'N'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'N'
             THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
             ELSE 0
         END) AS IOCL_BAL,
         MAX(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606'
-                AND PH.ADVANCE = 'N'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'N'
             THEN PH.ADVICEDATE
         END) AS IOCL_BAL_DT,
         SUM(CASE
@@ -82,21 +80,18 @@ VENDOR_ROUTE_SQL = """
             THEN CN.PAYMENTDT
         END) AS CASH_BAL_DT,
         SUM(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606')
-                AND PH.ADVANCE = 'N'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'N'
             THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
             ELSE 0
         END) AS JRNL_BAL,
         MAX(CASE
-            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606')
-                AND PH.ADVANCE = 'N'
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'N'
             THEN CN.PAYMENTDT
         END) AS JRNL_BAL_DT
     FROM VIEWALLCOMPANIESLHCPAYMENTDETAIL PD
     LEFT JOIN VIEWALLCOMPANIESLHCPAYMENTHEAD PH
         ON PH.ADVICENO = PD.ADVICENO
-    LEFT JOIN STATIONMAST PBR
-        ON PBR.STNCODE = PH.BRANCHCODE
+    LEFT JOIN STATIONMAST PBR ON PBR.STNCODE = PH.BRANCHCODE
     LEFT JOIN
     (
         SELECT ADVICENO, MAX(PAYMENTDT) AS PAYMENTDT
@@ -133,14 +128,11 @@ PENDING_DATA AS
     GROUP BY P.LHCNO
 )
 SELECT DISTINCT
-    AG.ISAGENCY, BR.ZONENAME AS ZONE, BR.HUBNAME AS CIRCLE,
-    BR.STNNAME AS BRANCH, DST.DESTINATION, LB.LHCNO, LB.LHCDT,
-    LHD.LHCTYPE, VM.REGNO, VT.TYPENAME AS VEHICLTYPE,
-    LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE, VD.PANNO, VD.GSTNO, VD.VENDNAME,
-    (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
-    AR.ARRDT,
-    LB.ADVANCE,
-    (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
+    AG.ISAGENCY, BR.ZONENAME AS ZONE, BR.HUBNAME AS CIRCLE, BR.STNNAME AS BRANCH,
+    DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE, VM.REGNO,
+    VT.TYPENAME AS VEHICLTYPE, LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE,
+    VD.PANNO, VD.GSTNO, VD.VENDNAME, (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
+    AR.ARRDT, LB.ADVANCE, (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
     ISNULL(P.IOCL_ADV, 0) AS IOCL_ADV,
     P.IOCL_ADV_DT,
     ISNULL(P.HO_ADV, 0) AS HO_ADV,
@@ -169,8 +161,8 @@ LEFT JOIN VIEWALLCOMPANIESVIEWLHCMANIFEST MF
     AND MF.MANIFESTNO = LB.MANIFESTNO
     AND MF.MANIFESTTYPE = LB.MANIFESTTYPE
     AND MF.COMPANYID = '26498132'
-LEFT JOIN VEHICLEMAST VM ON VM.VEHICLECODE = LH.MODECODE
-LEFT JOIN VEHICLETYPEMAST VT ON VT.TYPECODE = VM.TYPECODE
+LEFT JOIN vehiclemast VM ON VM.VEHICLECODE = LH.MODECODE
+LEFT JOIN VEHICLETYPEMAST VT ON VT.typecode = VM.typecode
 LEFT JOIN PAYMENT_DATA P ON P.LHCNO = LB.LHCNO
 LEFT JOIN PENDING_DATA PD ON PD.LHCNO = LB.LHCNO
 OUTER APPLY
@@ -186,39 +178,9 @@ WHERE LH.LHCDT >= :from_date
 """
 
 
-CSS = """
-<style>
-.st-key-vendor_route_page [data-testid="stVerticalBlock"] {gap: .45rem}
-.st-key-vendor_route_page [data-testid="stHorizontalBlock"] {gap: .5rem}
-.vr-title {font-size:24px;font-weight:800;line-height:1.2;margin:0;color:#14232e}
-.vr-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px}
-.vr-stat,.vr-card,.vr-table {background:#fff;border:1px solid #d9e1e6;border-radius:6px}
-.vr-stat,.vr-card {padding:6px 9px}
-.vr-stat strong {display:block;font-size:20px;line-height:1.15;color:#14232e}
-.vr-stat span,.vr-meta {font-size:11px;color:#5b6b77}
-.vr-table {overflow-x:auto}
-.vr-table table {border-collapse:collapse;width:100%;min-width:650px}
-.vr-table th,.vr-table td {
-    padding:5px 8px;border-bottom:1px solid #e4e9ee;font-size:12px;vertical-align:top
-}
-.vr-table th {text-align:left;background:#f2f5f7;color:#344454}
-.vr-table tbody tr:last-child td {border-bottom:0}
-.vr-table .vr-number {text-align:right;white-space:nowrap}
-.vr-pending {color:#b42318;font-weight:600}
-.vr-chip {
-    display:inline-block;padding:1px 5px;margin:0 3px 2px 0;
-    border-radius:4px;background:#e3f1f5;color:#0b5268;font-size:11px
-}
-.vr-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:6px}
-.vr-card h3 {font-size:15px;margin:0 0 2px;padding:0;line-height:1.25;color:#14232e}
-.vr-card ul {margin:3px 0 0;padding-left:16px}
-.vr-card li {font-size:12px;margin:0;color:#344454}
-</style>
-"""
-
-
 @st.cache_resource(show_spinner=False)
 def get_vendor_route_engine():
+    """Reuse the SQL Server connection pool across Streamlit reruns."""
     connection_url = URL.create(
         "mssql+pymssql",
         username=st.secrets["DB_USER"],
@@ -227,207 +189,209 @@ def get_vendor_route_engine():
         port=int(st.secrets["DB_PORT"]),
         database=st.secrets["DB_NAME"],
     )
-    return create_engine(
-        connection_url,
-        pool_pre_ping=True,
-        pool_recycle=1800,
-        pool_size=2,
-        max_overflow=1,
-    )
+    return create_engine(connection_url, pool_pre_ping=True, pool_recycle=1800,
+                         pool_size=2, max_overflow=1)
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def load_vendor_route_data(from_date, to_date) -> pd.DataFrame:
-    with get_vendor_route_engine().connect() as connection:
+    with get_vendor_route_engine().connect() as conn:
         return pd.read_sql_query(
-            text(VENDOR_ROUTE_SQL),
-            connection,
+            text(VENDOR_ROUTE_SQL), conn,
             params={"from_date": from_date, "to_date": to_date},
         )
 
 
-def normalize_name(value):
-    if pd.isna(value):
-        return ""
-    return " ".join(str(value).split())
+def nm(s) -> str:
+    return "" if pd.isna(s) else " ".join(str(s).split())
 
 
-def clean_destination(value):
-    destinations = (
-        normalize_name(part) for part in normalize_name(value).split(",")
-    )
-    return ", ".join(dict.fromkeys(part for part in destinations if part))
+def clean_dest(s) -> str:
+    seen = []
+    for p in nm(s).split(","):
+        p = nm(p)
+        if p and p not in seen:
+            seen.append(p)
+    return ", ".join(seen)
 
 
-def prepare_data(raw):
-    return pd.DataFrame({
-        "zone": raw["ZONE"].map(normalize_name),
-        "branch": raw["BRANCH"].map(normalize_name),
-        "destination": raw["DESTINATION"].map(clean_destination),
-        "vendor": raw["VENDNAME"].map(normalize_name),
-        "vehicle_type": raw["VEHICLTYPE"].map(normalize_name),
-        "amount": pd.to_numeric(raw["LHCAMT"], errors="coerce").fillna(0),
-        "pending": pd.to_numeric(raw["PENDING_BAL"], errors="coerce").fillna(0),
+def prepare(df: pd.DataFrame) -> pd.DataFrame:
+    d = pd.DataFrame({
+        "z": df["ZONE"].map(nm),
+        "b": df["BRANCH"].map(nm),
+        "d": df["DESTINATION"].map(clean_dest),
+        "v": df["VENDNAME"].map(nm),
+        "vendor_code": df["PAIDTOVENDCODE"].map(nm),
+        "vehicle_type": df["VEHICLTYPE"].map(nm),
+        "registration": df["REGNO"].map(
+            lambda value: "".join(char for char in nm(value).upper() if char.isalnum())
+        ),
+        "a": pd.to_numeric(df["LHCAMT"], errors="coerce").fillna(0),
+        "p": pd.to_numeric(df["PENDING_BAL"], errors="coerce").fillna(0),
     })
+    d["k"] = d["b"] + ">" + d["d"]
+    return d
 
 
-def build_routes(data):
+def build(d: pd.DataFrame):
     routes = {}
-    for row in data.itertuples(index=False):
-        route_key = (row.branch, row.destination)
-        route = routes.setdefault(route_key, {
-            "branch": row.branch,
-            "destination": row.destination,
-            "zone": row.zone,
-            "count": 0,
-            "amount": 0,
-            "pending": 0,
-            "vendors": {},
-            "vehicle_types": set(),
-        })
-        route["count"] += 1
-        route["amount"] += row.amount
-        route["pending"] += row.pending
-        route["vendors"][row.vendor] = route["vendors"].get(row.vendor, 0) + 1
-        if row.vehicle_type:
-            route["vehicle_types"].add(row.vehicle_type)
-    return routes
-
-
-def format_amount(amount):
-    return f"₹{amount:,.0f}"
-
-
-def render_stats(data, routes):
-    stats = [
-        ("Total routes", f"{len(routes):,}"),
-        ("Total vendors", f"{data['vendor'].nunique():,}"),
-        ("Total LHC", f"{len(data):,}"),
-        ("Multi-vendor routes", f"{sum(len(route['vendors']) > 1 for route in routes.values()):,}"),
-        ("Pending balance", format_amount(data["pending"].sum())),
-    ]
-    cards = "".join(
-        f'<div class="vr-stat"><strong>{escape(value)}</strong>'
-        f'<span>{escape(label)}</span></div>'
-        for label, value in stats
-    )
-    st.markdown(f'<div class="vr-stats">{cards}</div>', unsafe_allow_html=True)
-
-
-def render_route_view(routes):
-    rows = []
-    for route in routes:
-        branch = escape(route["branch"])
-        destination = escape(route["destination"])
-        zone = escape(route["zone"])
-        vehicle_types = escape(", ".join(sorted(route["vehicle_types"])) or "–")
-        vendors = "".join(
-            f'<span class="vr-chip">{escape(vendor or "–")} ×{count:,}</span>'
-            for vendor, count in route["vendors"].items()
-        )
-        pending = (
-            format_amount(route["pending"]) if route["pending"] > 0 else "–"
-        )
-        rows.append(
-            f'<tr><td><strong>{branch} → {destination}</strong>'
-            f'<div class="vr-meta">{zone}</div></td>'
-            f'<td>{vendors}</td><td>{vehicle_types}</td>'
-            f'<td class="vr-number">{route["count"]:,}</td>'
-            f'<td class="vr-number">{format_amount(route["amount"])}</td>'
-            f'<td class="vr-number vr-pending">{pending}</td></tr>'
-        )
-
-    st.markdown(
-        '<div class="vr-table"><table><thead><tr>'
-        '<th>Route</th><th>Vendor</th><th>Vehicle Type</th>'
-        '<th class="vr-number">LHC</th><th class="vr-number">LHC amount</th>'
-        '<th class="vr-number">Pending</th>'
-        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>',
-        unsafe_allow_html=True,
-    )
-
-
-def render_vendor_view(data, route_keys):
     vendors = {}
-    for row in data.itertuples(index=False):
-        route_key = (row.branch, row.destination)
-        vendor = vendors.setdefault(row.vendor, {
-            "count": 0,
-            "amount": 0,
-            "pending": 0,
-            "routes": {},
-        })
-        vendor["count"] += 1
-        vendor["amount"] += row.amount
-        vendor["pending"] += row.pending
+    for r in d.itertuples(index=False):
+        R = routes.setdefault(r.k, dict(k=r.k, b=r.b, d=r.d, z=r.z, n=0, a=0.0, p=0.0, v={}))
+        if r.vehicle_type:
+            R.setdefault("vehicle_types", set()).add(r.vehicle_type)
+        R["n"] += 1; R["a"] += r.a; R["p"] += r.p
+        R["v"][r.v] = R["v"].get(r.v, 0) + 1
+        V = vendors.setdefault(r.v, dict(v=r.v, n=0, a=0.0, p=0.0, r={}))
+        V["n"] += 1; V["a"] += r.a; V["p"] += r.p
+        V["r"][r.k] = dict(b=r.b, d=r.d, n=V["r"].get(r.k, {}).get("n", 0) + 1)
+    return list(routes.values()), list(vendors.values())
 
-        if route_key in route_keys:
-            route = vendor["routes"].setdefault(
-                route_key, {"count": 0, "vehicle_types": set()}
-            )
-            route["count"] += 1
-            if row.vehicle_type:
-                route["vehicle_types"].add(row.vehicle_type)
 
-    cards = []
-    for name, vendor in sorted(
-        vendors.items(), key=lambda item: (-item[1]["count"], item[0])
-    ):
-        if not vendor["routes"]:
-            continue
+def inr(n) -> str:
+    return "₹" + f"{round(n):,}"
 
-        items = []
-        for (branch, destination), route in sorted(vendor["routes"].items()):
-            vehicle_types = ", ".join(sorted(route["vehicle_types"]))
-            detail = f"×{route['count']:,}"
-            if vehicle_types:
-                detail += f" · {vehicle_types}"
-            items.append(
-                f"<li>{escape(branch)} → {escape(destination)} "
-                f'<span class="vr-meta">{escape(detail)}</span></li>'
-            )
 
-        meta = (
-            f'{len(vendor["routes"])} routes · {vendor["count"]:,} LHC · '
-            f'{format_amount(vendor["amount"])}'
-        )
-        if vendor["pending"] > 0:
-            meta += f' · Pending {format_amount(vendor["pending"])}'
+# ============================================================
+# STYLE
+# ============================================================
 
-        cards.append(
-            f'<div class="vr-card"><h3>{escape(name or "–")}</h3>'
-            f'<div class="vr-meta">{escape(meta)}</div>'
-            f'<ul>{"".join(items)}</ul></div>'
-        )
+CSS = """
+<style>
+.vr-h1{font-size:32px;font-weight:800;color:#14232e;margin:0 0 2px}
+.vr-sub{color:#5b6b77;margin:0 0 14px;font-size:14px}
+.vr-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.vr-st{background:#fff;border:1px solid #d9e1e6;border-radius:8px;padding:10px 14px}
+.vr-st b{display:block;font-size:26px;line-height:1.1;color:#14232e}
+.vr-st span{color:#5b6b77;font-size:13px}
+.vr-wrap{overflow-x:auto;background:#fff;border:1px solid #d9e1e6;border-radius:8px}
+.vr-wrap table{border-collapse:collapse;width:100%;min-width:760px}
+.vr-wrap th{text-align:left;font-weight:600;color:#5b6b77;font-size:13px;padding:10px 12px;
+            border-bottom:1px solid #d9e1e6;background:#f2f5f7}
+.vr-wrap td{padding:10px 12px;border-bottom:1px solid #d9e1e6;vertical-align:top;font-size:14px}
+.vr-n{text-align:right;white-space:nowrap}
+.vr-rt{font-weight:600}.vr-rt i{font-style:normal;color:#0b6e8a;margin:0 4px}
+.vr-zn{color:#5b6b77;font-size:12px}
+.vr-chip{display:inline-block;background:#e3f1f5;color:#0b6e8a;border-radius:5px;padding:2px 8px;
+         margin:0 4px 4px 0;font-size:13px;font-weight:500}
+.vr-chip em{font-style:normal;opacity:.75;margin-left:4px}
+.vr-bd{display:inline-block;background:#fdf0dc;color:#9a4a05;border-radius:5px;padding:1px 7px;
+       font-size:12px;font-weight:600;margin-left:6px}
+.vr-pd{color:#b42318;font-weight:600}
+.vr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.vr-vc{background:#fff;border:1px solid #d9e1e6;border-radius:8px;padding:14px}
+.vr-vc h3{margin:0 0 2px;font-size:18px;font-weight:700;color:#14232e}
+.vr-vc .m{color:#5b6b77;font-size:13px;margin-bottom:8px}
+.vr-vc ul{margin:0;padding-left:18px}.vr-vc li{margin:2px 0;font-size:14px}
+.vr-empty{padding:28px;text-align:center;color:#5b6b77;background:#fff;border:1px solid #d9e1e6;border-radius:8px}
+.st-key-vendor_route_page [data-testid="stVerticalBlock"]{gap:.5rem}
+.vr-h1{font-size:24px;margin:0}
+.vr-stats,.vr-grid{gap:6px}
+.vr-stats{margin-bottom:4px}
+.vr-st,.vr-vc{padding:6px 9px}
+.vr-st b{font-size:20px}
+.vr-wrap th,.vr-wrap td{padding:5px 8px;font-size:12px}
+.vr-chip{padding:1px 5px;margin:0 3px 2px 0;font-size:11px}
+.vr-vc h3{font-size:15px}
+.vr-vc .m{margin-bottom:3px}
+.vr-empty{padding:12px}
+</style>
+"""
 
+
+# ============================================================
+# RENDER
+# ============================================================
+
+def render_stats(routes, vendors, d):
+    items = [
+        (f"{len(routes):,}", "Total routes"),
+        (f"{len(vendors):,}", "Total vendors"),
+        (f"{len(d):,}", "Total LHC"),
+        (f"{sum(1 for r in routes if len(r['v']) > 1):,}", "Multi-vendor routes"),
+        (inr(d["p"].sum()), "Pending balance"),
+    ]
     st.markdown(
-        f'<div class="vr-cards">{"".join(cards)}</div>',
+        "<div class='vr-stats'>" + "".join(
+            f"<div class='vr-st'><b>{esc(a)}</b><span>{b}</span></div>" for a, b in items
+        ) + "</div>",
         unsafe_allow_html=True,
     )
 
+
+def render_route_view(fr):
+    if not fr:
+        st.markdown("<div class='vr-empty'>Is filter me koi route nahi mila. "
+                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        return
+    rows = []
+    for r in fr:
+        badge = f"<span class='vr-bd'>{len(r['v'])} vendors</span>" if len(r["v"]) > 1 else ""
+        chips = "".join(
+            f"<span class='vr-chip'>{esc(v)}<em>×{n}</em></span>" for v, n in r["v"].items()
+        )
+        pend = f"<td class='vr-n vr-pd'>{inr(r['p'])}</td>" if r["p"] > 0 else "<td class='vr-n'>–</td>"
+        vehicle_types = esc(", ".join(sorted(r.get("vehicle_types", ()))) or "–")
+        rows.append(
+            f"<tr><td><div class='vr-rt'>{esc(r['b'])}<i>→</i>{esc(r['d'])}{badge}</div>"
+            f"<div class='vr-zn'>{esc(r['z'])}</div></td><td>{chips}</td><td>{vehicle_types}</td>"
+            f"<td class='vr-n'>{r['n']}</td><td class='vr-n'>{inr(r['a'])}</td>{pend}</tr>"
+        )
+    st.markdown(
+        "<div class='vr-wrap'><table><thead><tr><th>Route (branch → destination)</th>"
+        "<th>Vendor</th><th>Vehicle Type</th><th class='vr-n'>LHC</th><th class='vr-n'>LHC amount</th>"
+        "<th class='vr-n'>Pending</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_vendor_view(vendors, keys):
+    fv = []
+    for V in vendors:
+        rl = [(k, x) for k, x in V["r"].items() if k in keys]
+        if rl:
+            fv.append({**V, "rl": rl})
+    fv.sort(key=lambda V: (-V["n"], V["v"]))
+    if not fv:
+        st.markdown("<div class='vr-empty'>Is filter me koi vendor nahi mila. "
+                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        return
+    cards = []
+    for V in fv:
+        pend = f" · <span class='vr-pd'>pending {inr(V['p'])}</span>" if V["p"] > 0 else ""
+        lis = "".join(
+            f"<li>{esc(x['b'])} → {esc(x['d'])} <span class='vr-zn'>×{x['n']}</span></li>"
+            for _, x in V["rl"]
+        )
+        cards.append(
+            f"<div class='vr-vc'><h3>{esc(V['v'])}</h3><div class='m'>{len(V['rl'])} route · "
+            f"{V['n']} LHC · {inr(V['a'])}{pend}</div><ul>{lis}</ul></div>"
+        )
+    st.markdown("<div class='vr-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
+
+
+# ============================================================
+# PAGE
+# ============================================================
 
 def render_vendor_route_dashboard():
     st.markdown(CSS, unsafe_allow_html=True)
-    st.markdown('<h2 class="vr-title">Vendor Route</h2>', unsafe_allow_html=True)
+    st.markdown('<div class="vr-h1">Vendor Route</div>', unsafe_allow_html=True)
 
     today = date.today()
-    dates, action = st.columns([4, 1], gap="small", vertical_alignment="bottom")
-    period = dates.date_input(
-        "LHC date range",
-        value=(today - timedelta(days=7), today),
-        format="DD/MM/YYYY",
-        key="vr_period",
-    )
-    run = action.button("Run", key="vr_run", use_container_width=True)
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    period = c1.date_input("LHC date range", value=(today - timedelta(days=7), today),
+                           format="DD/MM/YYYY", key="vr_period")
+    run = c2.button("Run", use_container_width=True, key="vr_run")
 
-    if not isinstance(period, (tuple, list)) or len(period) != 2:
+    if not (isinstance(period, (tuple, list)) and len(period) == 2):
         st.info("From aur To dono dates select karein.")
         return
 
     if (
-        run
-        or "vr_raw" not in st.session_state
+        "vr_raw" not in st.session_state
         or st.session_state.get("vr_loaded_period") != tuple(period)
+        or run
     ):
         try:
             with st.spinner("Data load ho raha hai..."):
@@ -438,61 +402,85 @@ def render_vendor_route_dashboard():
             st.exception(exc)
             return
 
-    raw = st.session_state["vr_raw"]
-    if raw.empty:
-        st.warning("Is date range mein koi data nahi mila.")
+    raw = st.session_state.get("vr_raw")
+    if raw is None or raw.empty:
+        st.warning("Is date range me koi data nahi mila.")
         return
 
-    data = prepare_data(raw)
-    search_col, zone_col, type_col, view_col = st.columns(
-        [2.2, 1.3, 1.5, 2.1], gap="small", vertical_alignment="bottom"
-    )
-    search = search_col.text_input(
-        "Search", placeholder="Vendor, branch or destination", key="vr_q"
+    d = prepare(raw)
+    zone_col, branch_col, destination_col, type_col = st.columns(4, gap="small")
+    d = filter_options(zone_col, d, "z", "Zone", "vr_zone_filter")
+    d = filter_options(branch_col, d, "b", "Branch (From)", "vr_from_branch")
+    d = filter_options(destination_col, d, "d", "Destination", "vr_destination")
+    d = filter_options(type_col, d, "vehicle_type", "Vehicle Type", "vr_vehicle_type")
+
+    search_col, multi_col = st.columns([3, 2], gap="small", vertical_alignment="bottom")
+    q = search_col.text_input(
+        "Search", placeholder="Vendor, branch ya destination",
+        label_visibility="collapsed", key="vr_q",
     ).strip().casefold()
-    zone = zone_col.selectbox(
-        "Zone",
-        [None, *sorted(set(data["zone"]) - {""})],
-        format_func=lambda value: "All zones" if value is None else value,
-        key="vr_zone_filter",
+    multi_vendor = multi_col.checkbox("Sirf multi-vendor routes", key="vr_mv")
+
+    routes, _ = build(d)
+    matching_routes = {
+        route["k"] for route in routes
+        if (not multi_vendor or len(route["v"]) > 1)
+        and (not q or q in " ".join([route["b"], route["d"], *route["v"]]).casefold())
+    }
+    d = d.loc[d["k"].isin(matching_routes)]
+    routes, vendors = build(d)
+    render_stats(routes, vendors, d)
+
+    route_tab, vendor_tab, vehicles_tab = st.tabs(
+        ["Route se vendor", "Vendor ke routes", "Vendor-wise vehicles"]
     )
-    vehicle_type = type_col.selectbox(
-        "Vehicle Type",
-        [None, *sorted(set(data["vehicle_type"]) - {""})],
-        format_func=lambda value: "All types" if value is None else value,
-        key="vr_vehicle_type",
+    with route_tab:
+        render_route_view(sorted(routes, key=lambda route: (route["b"], route["d"])))
+    with vendor_tab:
+        render_vendor_view(vendors, matching_routes)
+    with vehicles_tab:
+        render_vehicle_insight(d)
+
+
+def filter_options(column, data, field, label, key):
+    options = sorted(set(data[field]) - {""})
+    selected = column.selectbox(
+        label, [None, *options],
+        format_func=lambda value: "All" if value is None else value,
+        key=key,
     )
-    view = view_col.radio(
-        "View", ["Route se vendor", "Vendor ke routes"],
-        horizontal=True, key="vr_view",
+    return data if selected is None else data.loc[data[field].eq(selected)]
+
+
+def count_vendor_vehicles(data):
+    # Use the vendor code when available so vendors with the same name stay separate.
+    vehicles = data.assign(
+        vendor_key=[
+            ("code", code) if code else ("name", name)
+            for code, name in zip(data["vendor_code"], data["v"])
+        ],
+        registration=data["registration"].replace("", pd.NA),
     )
-    multi_vendor = st.checkbox("Sirf multi-vendor routes", key="vr_mv")
+    return (
+        vehicles.groupby("vendor_key", sort=False)
+        .agg(
+            **{
+                "Vendor": ("v", "first"),
+                "Vendor Code": ("vendor_code", "first"),
+                "Unique Vehicles": ("registration", "nunique"),
+            }
+        )
+        .sort_values(["Unique Vehicles", "Vendor"], ascending=[False, True])
+        .reset_index(drop=True)
+    )
 
-    if vehicle_type is not None:
-        data = data.loc[data["vehicle_type"].eq(vehicle_type)]
 
-    routes = build_routes(data)
-    render_stats(data, routes)
-
-    visible_routes = {}
-    for key, route in sorted(routes.items()):
-        if zone is not None and route["zone"] != zone:
-            continue
-        if multi_vendor and len(route["vendors"]) < 2:
-            continue
-        searchable = " ".join([
-            route["branch"], route["destination"], *route["vendors"]
-        ]).casefold()
-        if search and search not in searchable:
-            continue
-        visible_routes[key] = route
-
-    if not visible_routes:
-        st.info("Is filter mein koi route nahi mila.")
-    elif view == "Route se vendor":
-        render_route_view(visible_routes.values())
-    else:
-        render_vendor_view(data, visible_routes.keys())
+def render_vehicle_insight(data):
+    st.caption("Selected LHC records mein har vendor ke unique vehicle registration numbers.")
+    if data.empty:
+        st.info("Is filter mein koi vendor nahi mila.")
+        return
+    st.dataframe(count_vendor_vehicles(data), hide_index=True, use_container_width=True)
 
 
 def show_vendor_route():
