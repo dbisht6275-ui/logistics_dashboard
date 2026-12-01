@@ -4,8 +4,7 @@ import pandas as pd
 from html import escape as esc
 
 from datetime import date, timedelta
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL
+from database import get_engine
 
 
 # ============================================================
@@ -14,7 +13,7 @@ from sqlalchemy.engine import URL
 
 @st.cache_data(ttl=600, show_spinner=False)
 def load_vendor_route_data(from_date, to_date) -> pd.DataFrame:
-    with get_vr_engine().connect() as conn:
+    with get_engine().connect() as conn:
         return pd.read_sql(
             VENDOR_ROUTE_SQL, conn,
             params={"from_date": from_date, "to_date": to_date},
