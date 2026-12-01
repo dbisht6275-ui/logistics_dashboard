@@ -4,17 +4,200 @@ import pandas as pd
 from html import escape as esc
 
 from datetime import date, timedelta
-from database import get_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 # ============================================================
 # DATA
 # ============================================================
 
+VENDOR_ROUTE_SQL = """
+;WITH PAYMENT_DATA AS
+(
+    SELECT
+        PD.LHCNO,
+        SUM(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'Y'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS IOCL_ADV,
+        MAX(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'Y'
+            THEN PH.ADVICEDATE
+        END) AS IOCL_ADV_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'E' AND PH.ADVANCE = 'Y'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS HO_ADV,
+        MAX(CASE
+            WHEN PH.MODE = 'E' AND PH.ADVANCE = 'Y'
+            THEN CN.PAYMENTDT
+        END) AS HO_ADV_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'Y'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS CASH_ADV,
+        MAX(CASE
+            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'Y'
+            THEN CN.PAYMENTDT
+        END) AS CASH_ADV_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'Y'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS JRNL_ADV,
+        MAX(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'Y'
+            THEN CN.PAYMENTDT
+        END) AS JRNL_ADV_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'N'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS IOCL_BAL,
+        MAX(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE = '0000009606' AND PH.ADVANCE = 'N'
+            THEN PH.ADVICEDATE
+        END) AS IOCL_BAL_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'E' AND PH.ADVANCE = 'N'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS HO_BAL,
+        MAX(CASE
+            WHEN PH.MODE = 'E' AND PH.ADVANCE = 'N'
+            THEN CN.PAYMENTDT
+        END) AS HO_BAL_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'N'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS CASH_BAL,
+        MAX(CASE
+            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'Y'
+            THEN CN.PAYMENTDT
+        END) AS CASH_BAL_DT,
+        SUM(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'N'
+            THEN IIF(PBR.COUNTRY = 'NEPAL', PD.PAIDAMOUNT / 1.60, PD.PAIDAMOUNT)
+            ELSE 0
+        END) AS JRNL_BAL,
+        MAX(CASE
+            WHEN PH.MODE = 'J' AND PH.CRLEDCODE NOT IN ('0000009606') AND PH.ADVANCE = 'N'
+            THEN CN.PAYMENTDT
+        END) AS JRNL_BAL_DT
+    FROM VIEWALLCOMPANIESLHCPAYMENTDETAIL PD
+    LEFT JOIN VIEWALLCOMPANIESLHCPAYMENTHEAD PH
+        ON PH.ADVICENO = PD.ADVICENO
+    LEFT JOIN STATIONMAST PBR ON PBR.STNCODE = PH.BRANCHCODE
+    LEFT JOIN
+    (
+        SELECT ADVICENO, MAX(PAYMENTDT) AS PAYMENTDT
+        FROM LHCPAYMENTCREDITNOTE
+        WHERE CANCEL <> 'Y'
+        GROUP BY ADVICENO
+    ) CN ON CN.ADVICENO = PD.ADVICENO
+    WHERE PD.CANCEL <> 'Y'
+      AND PH.CANCEL <> 'Y'
+    GROUP BY PD.LHCNO
+),
+PENDING_DATA AS
+(
+    SELECT
+        P.LHCNO,
+        SUM(CASE
+            WHEN P.COMPANYID IN ('26498135', '26498134')
+                THEN (ISNULL(P.PAIDAMOUNT, 0)
+                    + ISNULL(P.PENALTY, 0)
+                    + ISNULL(P.DAMAGERECOVERABLE, 0)
+                    - ISNULL(P.DETENTION, 0)) / 1.60
+            WHEN P.COMPANYID = '26498132'
+                THEN ISNULL(P.PAIDAMOUNT, 0)
+                    + ISNULL(P.PENALTY, 0)
+                    + ISNULL(P.DAMAGERECOVERABLE, 0)
+                    - ISNULL(P.DETENTION, 0)
+            ELSE 0
+        END) AS TOT_PAID
+    FROM VIEWALLCOMPANIESLHCPAYMENTDETAIL P
+    INNER JOIN VIEWALLCOMPANIESLHCPAYMENTHEAD PH
+        ON PH.ADVICENO = P.ADVICENO
+    WHERE P.CANCEL <> 'Y'
+      AND PH.CANCEL <> 'Y'
+    GROUP BY P.LHCNO
+)
+SELECT DISTINCT
+    AG.ISAGENCY, BR.ZONENAME AS ZONE, BR.HUBNAME AS CIRCLE, BR.STNNAME AS BRANCH,
+    DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE, VM.REGNO,
+    VT.TYPENAME AS VEHICLTYPE, LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE,
+    VD.PANNO, VD.GSTNO, VD.VENDNAME, (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
+    AR.ARRDT, LB.ADVANCE, (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
+    ISNULL(P.IOCL_ADV, 0) AS IOCL_ADV,
+    P.IOCL_ADV_DT,
+    ISNULL(P.HO_ADV, 0) AS HO_ADV,
+    P.HO_ADV_DT,
+    ISNULL(P.CASH_ADV, 0) AS CASH_ADV,
+    P.CASH_ADV_DT,
+    ISNULL(P.IOCL_BAL, 0) AS IOCL_BAL,
+    P.IOCL_BAL_DT,
+    ISNULL(P.HO_BAL, 0) AS HO_BAL,
+    P.HO_BAL_DT,
+    ISNULL(P.CASH_BAL, 0) AS CASH_BAL,
+    P.CASH_BAL_DT,
+    ISNULL(PD.TOT_PAID, 0) AS TOT_PAID,
+    (LB.LHCAMOUNT - LH.TDSAMOUNT) - ISNULL(PD.TOT_PAID, 0) AS PENDING_BAL,
+    DBO.CONVERT2APPDATE(AR.ARRDT) AS ARRIVALDT,
+    DATEDIFF(DAY, LB.LHCDT, GETDATE()) AS BAL_PENDING_DAYS
+FROM VIEWLHCDETAIL LB
+INNER JOIN VIEWLHCREGISTER DST ON DST.LHCNO = LB.LHCNO
+INNER JOIN LHCHEAD LH ON LH.LHCNO = LB.LHCNO
+INNER JOIN VIEWSTATIONMAST BR ON BR.STNCODE = LH.BRANCHCODE
+INNER JOIN STATIONMAST AG ON AG.STNCODE = LH.BRANCHCODE
+INNER JOIN VENDMAST VD ON VD.VENDCODE = LH.PAIDTOVENDCODE
+LEFT JOIN LHCHEADDETAIL LHD ON LHD.LHCNO = LH.LHCNO
+LEFT JOIN VIEWALLCOMPANIESVIEWLHCMANIFEST MF
+    ON MF.LHCNO = LB.LHCNO
+    AND MF.MANIFESTNO = LB.MANIFESTNO
+    AND MF.MANIFESTTYPE = LB.MANIFESTTYPE
+    AND MF.COMPANYID = '26498132'
+LEFT JOIN vehiclemast VM ON VM.VEHICLECODE = LH.MODECODE
+LEFT JOIN VEHICLETYPEMAST VT ON VT.typecode = VM.typecode
+LEFT JOIN PAYMENT_DATA P ON P.LHCNO = LB.LHCNO
+LEFT JOIN PENDING_DATA PD ON PD.LHCNO = LB.LHCNO
+OUTER APPLY
+(
+    SELECT MAX(A.DT) AS ARRDT
+    FROM VIEWALLCOMPANIESVEHICLEARRIVAL A
+    WHERE A.LHCNO = LH.LHCNO
+) AS AR
+WHERE LH.LHCDT >= :from_date
+    AND LH.LHCDT < DATEADD(DAY, 1, CAST(:to_date AS date))
+    AND (LB.LHCAMOUNT - LH.TDSAMOUNT) > 0
+    AND LB.CANCEL <> 'Y';
+"""
+
+
+@st.cache_resource(show_spinner=False)
+def get_vendor_route_engine():
+    """Reuse the SQL Server connection pool across Streamlit reruns."""
+    connection_url = URL.create(
+        "mssql+pymssql",
+        username=st.secrets["DB_USER"],
+        password=st.secrets["DB_PASSWORD"],
+        host=st.secrets["DB_SERVER"],
+        port=int(st.secrets["DB_PORT"]),
+        database=st.secrets["DB_NAME"],
+    )
+    return create_engine(connection_url, pool_pre_ping=True, pool_recycle=1800,
+                         pool_size=2, max_overflow=1)
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def load_vendor_route_data(from_date, to_date) -> pd.DataFrame:
-    with get_engine().connect() as conn:
-        return pd.read_sql(
-            VENDOR_ROUTE_SQL, conn,
+    with get_vendor_route_engine().connect() as conn:
+        return pd.read_sql_query(
+            text(VENDOR_ROUTE_SQL), conn,
             params={"from_date": from_date, "to_date": to_date},
         )
 
@@ -191,10 +374,15 @@ def render_vendor_route_dashboard():
         st.info("From aur To dono dates select karein.")
         return
 
-    if "vr_raw" not in st.session_state or run:
+    if (
+        "vr_raw" not in st.session_state
+        or st.session_state.get("vr_loaded_period") != tuple(period)
+        or run
+    ):
         try:
             with st.spinner("Data load ho raha hai..."):
                 st.session_state["vr_raw"] = load_vendor_route_data(*period)
+                st.session_state["vr_loaded_period"] = tuple(period)
         except Exception as exc:
             st.error("SQL Server se data load nahi ho paya.")
             st.exception(exc)
