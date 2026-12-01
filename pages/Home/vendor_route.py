@@ -284,17 +284,67 @@ CSS = """
 .vr-vc .m{color:#5b6b77;font-size:13px;margin-bottom:8px}
 .vr-vc ul{margin:0;padding-left:18px}.vr-vc li{margin:2px 0;font-size:14px}
 .vr-empty{padding:28px;text-align:center;color:#5b6b77;background:#fff;border:1px solid #d9e1e6;border-radius:8px}
-.st-key-vendor_route_page [data-testid="stVerticalBlock"]{gap:.5rem}
-.vr-h1{font-size:24px;margin:0}
-.vr-stats,.vr-grid{gap:6px}
-.vr-stats{margin-bottom:4px}
-.vr-st,.vr-vc{padding:6px 9px}
-.vr-st b{font-size:20px}
-.vr-wrap th,.vr-wrap td{padding:5px 8px;font-size:12px}
-.vr-chip{padding:1px 5px;margin:0 3px 2px 0;font-size:11px}
-.vr-vc h3{font-size:15px}
-.vr-vc .m{margin-bottom:3px}
-.vr-empty{padding:12px}
+:is([data-testid="stMainBlockContainer"], [data-testid="stAppViewContainer"] .main .block-container):has(.st-key-vendor_route_page) {
+    width: 100% !important;
+    max-width: none !important;
+    padding: .4rem .8rem 1rem !important;
+}
+.st-key-vendor_route_page [data-testid="stVerticalBlock"] {gap:.36rem!important}
+.st-key-vendor_route_page [data-testid="stHorizontalBlock"] {gap:.5rem}
+.st-key-vendor_route_page [data-testid="stWidgetLabel"] {min-height:0;margin-bottom:2px}
+.st-key-vendor_route_page [data-testid="stWidgetLabel"] p {font-size:12px}
+.st-key-vendor_route_page [data-baseweb="input"],
+.st-key-vendor_route_page [data-baseweb="select"] > div {min-height:34px;font-size:13px}
+.st-key-vendor_route_page input {padding-top:5px;padding-bottom:5px}
+.st-key-vr_run button {
+    min-height:34px;border:0;color:white;
+    background:linear-gradient(120deg,#17488d,#087c86);font-weight:650;
+}
+.st-key-vr_run button:hover {color:white;filter:brightness(1.12)}
+.vr-h1 {
+    display:flex;align-items:center;gap:9px;padding:7px 11px;
+    color:white;font-size:18px;line-height:1.2;margin:0;border-radius:8px;
+    background:linear-gradient(118deg,#142c55,#185397 55%,#087b85);
+}
+.vr-heading-icon,.vr-stat-icon {
+    display:grid;place-items:center;width:28px;height:28px;
+    background:rgba(255,255,255,.16);border-radius:6px;
+}
+.vr-stats,.vr-grid {gap:6px}
+.vr-stats {margin:0}
+.vr-st {
+    display:flex;justify-content:space-between;align-items:center;gap:5px;
+    padding:6px 9px;border:0;color:white;
+    background:linear-gradient(125deg,var(--vr-start),var(--vr-end));
+}
+.vr-st b {font-size:19px;line-height:1.12;color:white}
+.vr-st span {font-size:11px;color:#fff}
+.vr-st:nth-child(1) {--vr-start:#193d78;--vr-end:#2367a8}
+.vr-st:nth-child(2) {--vr-start:#13526c;--vr-end:#0c7483}
+.vr-st:nth-child(3) {--vr-start:#443777;--vr-end:#64519f}
+.vr-st:nth-child(4) {--vr-start:#146258;--vr-end:#137b69}
+.vr-st:nth-child(5) {--vr-start:#833b30;--vr-end:#a04f35}
+.vr-wrap th,.vr-wrap td {padding:4px 7px;font-size:12px;line-height:1.3}
+.vr-wrap thead {background:linear-gradient(100deg,#e5edf8,#e1f1f1)}
+.vr-wrap th {background:transparent;color:#203d5d}
+.vr-wrap tbody tr:nth-child(even) {background:#f7f9fc}
+.vr-wrap tbody tr:hover {background:#eef5ff}
+.vr-chip {padding:1px 5px;margin:0 3px 2px 0;font-size:11px}
+.vr-vc {padding:6px 9px;border-top:2px solid #267e9d}
+.vr-vc h3 {font-size:15px}
+.vr-vc .m {margin-bottom:3px}
+.vr-empty {padding:12px}
+.st-key-vendor_route_page [role="tab"] {min-height:34px;height:34px;padding:0 9px}
+@media(max-width:1050px) {
+    .st-key-vr_primary_filters [data-testid="stHorizontalBlock"] {flex-wrap:wrap}
+    .st-key-vr_primary_filters [data-testid="stColumn"] {flex:1 1 140px;min-width:0}
+}
+@media(max-width:600px) {
+    :is([data-testid="stMainBlockContainer"], [data-testid="stAppViewContainer"] .main .block-container):has(.st-key-vendor_route_page) {
+        padding:.35rem .45rem .8rem !important;
+    }
+    .vr-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 </style>
 """
 
@@ -311,9 +361,12 @@ def render_stats(routes, vendors, d):
         (f"{sum(1 for r in routes if len(r['v']) > 1):,}", "Multi-vendor routes"),
         (inr(d["p"].sum()), "Pending balance"),
     ]
+    icons = ("🛣️", "👥", "📋", "🔀", "₹")
     st.markdown(
         "<div class='vr-stats'>" + "".join(
-            f"<div class='vr-st'><b>{esc(a)}</b><span>{b}</span></div>" for a, b in items
+            f"<div class='vr-st'><div><b>{esc(value)}</b><span>{esc(label)}</span></div>"
+            f"<span class='vr-stat-icon' aria-hidden='true'>{icon}</span></div>"
+            for (value, label), icon in zip(items, icons)
         ) + "</div>",
         unsafe_allow_html=True,
     )
@@ -321,8 +374,8 @@ def render_stats(routes, vendors, d):
 
 def render_route_view(fr):
     if not fr:
-        st.markdown("<div class='vr-empty'>Is filter me koi route nahi mila. "
-                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        st.markdown("<div class='vr-empty'>No routes match the selected filters. "
+                    "Try adjusting the filters.</div>", unsafe_allow_html=True)
         return
     rows = []
     for r in fr:
@@ -353,8 +406,8 @@ def render_vendor_view(vendors, keys):
             fv.append({**V, "rl": rl})
     fv.sort(key=lambda V: (-V["n"], V["v"]))
     if not fv:
-        st.markdown("<div class='vr-empty'>Is filter me koi vendor nahi mila. "
-                    "Search ya zone badal kar dekhein.</div>", unsafe_allow_html=True)
+        st.markdown("<div class='vr-empty'>No vendors match the selected filters. "
+                    "Try adjusting the filters.</div>", unsafe_allow_html=True)
         return
     cards = []
     for V in fv:
@@ -376,16 +429,27 @@ def render_vendor_view(vendors, keys):
 
 def render_vendor_route_dashboard():
     st.markdown(CSS, unsafe_allow_html=True)
-    st.markdown('<div class="vr-h1">Vendor Route</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="vr-h1"><span class="vr-heading-icon" aria-hidden="true">🚚</span>'
+        '<strong>Vendor Route</strong></div>',
+        unsafe_allow_html=True,
+    )
 
     today = date.today()
-    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-    period = c1.date_input("LHC date range", value=(today - timedelta(days=7), today),
-                           format="DD/MM/YYYY", key="vr_period")
-    run = c2.button("Run", use_container_width=True, key="vr_run")
+    with st.container(key="vr_primary_filters"):
+        dates, zone_col, branch_col, destination_col, type_col, action = st.columns(
+            [2.2, 1, 1.2, 1.35, 1.2, .65],
+            gap="small",
+            vertical_alignment="bottom",
+        )
+        period = dates.date_input(
+            "LHC date range", value=(today - timedelta(days=7), today),
+            format="DD/MM/YYYY", key="vr_period",
+        )
+        run = action.button("Run", use_container_width=True, key="vr_run")
 
     if not (isinstance(period, (tuple, list)) and len(period) == 2):
-        st.info("From aur To dono dates select karein.")
+        st.info("Select both the start and end dates.")
         return
 
     if (
@@ -394,21 +458,20 @@ def render_vendor_route_dashboard():
         or run
     ):
         try:
-            with st.spinner("Data load ho raha hai..."):
+            with st.spinner("Loading vendor route data..."):
                 st.session_state["vr_raw"] = load_vendor_route_data(*period)
                 st.session_state["vr_loaded_period"] = tuple(period)
         except Exception as exc:
-            st.error("SQL Server se data load nahi ho paya.")
+            st.error("Could not load data from SQL Server.")
             st.exception(exc)
             return
 
     raw = st.session_state.get("vr_raw")
     if raw is None or raw.empty:
-        st.warning("Is date range me koi data nahi mila.")
+        st.warning("No records found for this date range.")
         return
 
     d = prepare(raw)
-    zone_col, branch_col, destination_col, type_col = st.columns(4, gap="small")
     d = filter_options(zone_col, d, "z", "Zone", "vr_zone_filter")
     d = filter_options(branch_col, d, "b", "Branch (From)", "vr_from_branch")
     d = filter_options(destination_col, d, "d", "Destination", "vr_destination")
@@ -416,10 +479,10 @@ def render_vendor_route_dashboard():
 
     search_col, multi_col = st.columns([3, 2], gap="small", vertical_alignment="bottom")
     q = search_col.text_input(
-        "Search", placeholder="Vendor, branch ya destination",
+        "Search", placeholder="Vendor, branch, or destination",
         label_visibility="collapsed", key="vr_q",
     ).strip().casefold()
-    multi_vendor = multi_col.checkbox("Sirf multi-vendor routes", key="vr_mv")
+    multi_vendor = multi_col.checkbox("Multi-vendor routes only", key="vr_mv")
 
     routes, _ = build(d)
     matching_routes = {
@@ -432,7 +495,7 @@ def render_vendor_route_dashboard():
     render_stats(routes, vendors, d)
 
     route_tab, vendor_tab, vehicles_tab = st.tabs(
-        ["Route se vendor", "Vendor ke routes", "Vendor-wise vehicles"]
+        ["🛣️ Vendors by Route", "👥 Routes by Vendor", "🚚 Vehicles by Vendor"]
     )
     with route_tab:
         render_route_view(sorted(routes, key=lambda route: (route["b"], route["d"])))
@@ -476,9 +539,9 @@ def count_vendor_vehicles(data):
 
 
 def render_vehicle_insight(data):
-    st.caption("Selected LHC records mein har vendor ke unique vehicle registration numbers.")
+    st.caption("Unique vehicle registrations per vendor in the selected LHC records.")
     if data.empty:
-        st.info("Is filter mein koi vendor nahi mila.")
+        st.info("No vendors match the selected filters.")
         return
     st.dataframe(count_vendor_vehicles(data), hide_index=True, use_container_width=True)
 
