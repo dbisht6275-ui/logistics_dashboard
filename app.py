@@ -17,6 +17,7 @@ from pages.Home.comparison_tab import show_comparison
 from pages.Home.Customer_Analysis import show_CustomerAnalysis
 from pages.Home.NBD_Analysis import show_NBDAnalysis
 from pages.Home.Bidding_Analysis import show_bidding_analysis
+from pages.Home.vendor_route import show_vendor_route
 
 from pages.Home.Outstanding_Analysis import show_OutstandingAnalysis
 from pages.Home.Monthly_Trend_EDD import show_monthly_trend_edd
@@ -826,6 +827,7 @@ FULL_MENU_ITEMS = [
     "👥 Customer Analysis",
     "🧭 NBD Customer Analysis",
     "🚚 Bidding Analysis",
+    "🛣️ Vendor Route",
     "👥 HR Analysis",
     "🚛 Service Analysis",
     "📦 Stock Operations",
@@ -920,10 +922,25 @@ if role.lower() == "admin" and "🚚 Bidding Analysis" not in allowed_menu:
         bidding_position = len(allowed_menu)
     allowed_menu.insert(bidding_position, "🚚 Bidding Analysis")
 
+# Vendor Route is a newly registered primary page. Keep it immediately
+# visible to admins even before the role/menu permission table is re-saved.
+# Other roles can be granted access normally from User Management.
+if role.lower() == "admin" and "🛣️ Vendor Route" not in allowed_menu:
+    if "🚚 Bidding Analysis" in allowed_menu:
+        vendor_route_position = allowed_menu.index("🚚 Bidding Analysis") + 1
+    else:
+        vendor_route_position = len(allowed_menu)
+    allowed_menu.insert(vendor_route_position, "🛣️ Vendor Route")
+
 # HR payroll data is sensitive. Default access is admin only.
 # Other roles may be explicitly granted the menu permission via User Management.
 if role.lower() == "admin" and "👥 HR Analysis" not in allowed_menu:
-    hr_position = allowed_menu.index("🚚 Bidding Analysis") + 1 if "🚚 Bidding Analysis" in allowed_menu else len(allowed_menu)
+    if "🛣️ Vendor Route" in allowed_menu:
+        hr_position = allowed_menu.index("🛣️ Vendor Route") + 1
+    elif "🚚 Bidding Analysis" in allowed_menu:
+        hr_position = allowed_menu.index("🚚 Bidding Analysis") + 1
+    else:
+        hr_position = len(allowed_menu)
     allowed_menu.insert(hr_position, "👥 HR Analysis")
 
 # User Management must always be available to admin (prevents admin lock-out
@@ -1272,6 +1289,9 @@ elif menu == "🧭 NBD Customer Analysis":
 
 elif menu == "🚚 Bidding Analysis":
     show_bidding_analysis()
+
+elif menu == "🛣️ Vendor Route":
+    show_vendor_route()
 
 elif menu == "👥 HR Analysis":
     hr_dashboard_file = Path(__file__).resolve().parent / "pages" / "Home" / "HR_Analysis.py"
