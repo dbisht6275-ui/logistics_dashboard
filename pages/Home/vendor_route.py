@@ -268,6 +268,7 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
         "v": df["VENDNAME"].map(nm),
         "vendor_code": df["PAIDTOVENDCODE"].map(nm),
         "contact": df["CONTACTNO"].map(nm),
+        "blacklisted": df["BLACKLISTED"].map(nm),
         "vehicle_type": df["VEHICLTYPE"].map(nm),
         "lhc": df["LHCNO"].map(nm).str.upper(),
         "lhc_date": df["LHCDT"],
@@ -589,7 +590,7 @@ def render_vendor_route_dashboard():
         render_rate_comparison(d)
     else:
         trips = d.loc[d["lhc"].ne("")].drop_duplicates(
-            subset=d.columns.difference(["hire", "contact"])
+            subset=d.columns.difference(["hire", "contact", "blacklisted"])
         )
         conflicts = trips["lhc"].duplicated(keep=False)
         if conflicts.any():
@@ -651,6 +652,7 @@ def count_vendor_vehicles(data):
                 "Vendor": ("v", "first"),
                 "Vendor Code": ("vendor_code", "first"),
                 "Contact Number": ("contact", unique_labels),
+                "Blacklisted": ("blacklisted", unique_labels),
                 "Unique Vehicles": ("registration", "nunique"),
             }
         )
@@ -664,6 +666,20 @@ def render_vehicle_insight(data):
     if data.empty:
         st.info("No vendors match the selected filters.")
         return
+    # Count distinct vendors, not LHC rows, for each nonblank contact value.
+    contacts = data.loc[data["contact"].ne(""), ["contact", "vendor_code", "v"]].copy()
+    contacts["vendor_key"] = [
+        ("code", code) if code else ("name", name)
+        for code, name in zip(contacts["vendor_code"], contacts["v"])
+    ]
+    counts = contacts.groupby("contact")["vendor_key"].nunique().to_dict()
+    chosen = st.selectbox(
+        "Contact Number", [None, *sorted(counts)],
+        format_func=lambda value: "All" if value is None else f"{value} ({counts[value]})",
+        key="vr_vehicle_contact_filter",
+    )
+    if chosen is not None:
+        data = data.loc[data["contact"].eq(chosen)]
     summary = count_vendor_vehicles(data)
     st.caption("Select a vendor row to view its vehicle numbers, or use the dropdown below.")
     import inspect
