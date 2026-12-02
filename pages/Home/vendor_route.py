@@ -78,7 +78,7 @@ VENDOR_ROUTE_SQL = """
             ELSE 0
         END) AS CASH_BAL,
         MAX(CASE
-            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'Y'
+            WHEN PH.MODE = 'C' AND PH.ADVANCE = 'N'
             THEN CN.PAYMENTDT
         END) AS CASH_BAL_DT,
         SUM(CASE
@@ -131,9 +131,14 @@ PENDING_DATA AS
 )
 SELECT DISTINCT
     AG.ISAGENCY, BR.ZONENAME AS ZONE, BR.HUBNAME AS CIRCLE, BR.STNNAME AS BRANCH,
-    DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE, VM.REGNO,
+    DSTZONE.DESTINATION_ZONE, DSTCIRCLE.DESTINATION_CIRCLE,
+    DST.DESTINATION, LB.LHCNO, LB.LHCDT, LHD.LHCTYPE,
+    CASE WHEN LB.MANIFESTTYPE = 'I' THEN 'FEEDER'
+         WHEN LB.MANIFESTTYPE = 'O' THEN 'LINE HAUL'
+         WHEN LB.MANIFESTTYPE = 'D' THEN 'LAST MILE'
+         ELSE '' END AS MANIFESTTYPE, VM.REGNO,
     VT.TYPENAME AS VEHICLTYPE, LH.PAN, VM.OWNED, LH.PAIDTOVENDCODE,
-    VD.PANNO, VD.GSTNO, VD.VENDNAME, HIRE.HIREAMOUNT,
+    VD.PANNO, VD.GSTNO, VD.VENDNAME, VD.CTELNO AS CONTACTNO, VD.BLACKLISTED, HIRE.HIREAMOUNT,
     (LB.LHCAMOUNT - LH.TDSAMOUNT) AS LHCAMT,
     AR.ARRDT, LB.ADVANCE, (LB.LHCAMOUNT - LB.ADVANCE - LH.TDSAMOUNT) AS BALANCE,
     ISNULL(P.IOCL_ADV, 0) AS IOCL_ADV,
@@ -183,6 +188,30 @@ OUTER APPLY
       AND ISNULL(LE.CANCEL, 'N') <> 'Y'
       AND ME.MFEXPNAME = 'VEHICLE HIRE COST'
 ) AS HIRE
+OUTER APPLY
+(
+    SELECT STRING_AGG(CAST(X.ZONENAME AS NVARCHAR(MAX)), ', ')
+        WITHIN GROUP (ORDER BY X.ZONENAME) AS DESTINATION_ZONE
+    FROM (
+        SELECT DISTINCT STN.ZONENAME
+        FROM STRING_SPLIT(DST.DESTINATION, ',') D
+        INNER JOIN VIEWSTATIONMAST STN
+            ON STN.STNNAME = LTRIM(RTRIM(D.VALUE))
+        WHERE ISNULL(STN.ZONENAME, '') <> ''
+    ) X
+) AS DSTZONE
+OUTER APPLY
+(
+    SELECT STRING_AGG(CAST(X.HUBNAME AS NVARCHAR(MAX)), ', ')
+        WITHIN GROUP (ORDER BY X.HUBNAME) AS DESTINATION_CIRCLE
+    FROM (
+        SELECT DISTINCT STN.HUBNAME
+        FROM STRING_SPLIT(DST.DESTINATION, ',') D
+        INNER JOIN VIEWSTATIONMAST STN
+            ON STN.STNNAME = LTRIM(RTRIM(D.VALUE))
+        WHERE ISNULL(STN.HUBNAME, '') <> ''
+    ) X
+) AS DSTCIRCLE
 WHERE LH.LHCDT >= :from_date
     AND LH.LHCDT < DATEADD(DAY, 1, CAST(:to_date AS date))
     AND (LB.LHCAMOUNT - LH.TDSAMOUNT) > 0
@@ -230,6 +259,10 @@ def clean_dest(s) -> str:
 def prepare(df: pd.DataFrame) -> pd.DataFrame:
     d = pd.DataFrame({
         "z": df["ZONE"].map(nm),
+        "circle": df["CIRCLE"].map(nm),
+        "dest_zone": df["DESTINATION_ZONE"].map(clean_dest),
+        "dest_circle": df["DESTINATION_CIRCLE"].map(clean_dest),
+        "manifest_type": df["MANIFESTTYPE"].map(nm),
         "b": df["BRANCH"].map(nm),
         "d": df["DESTINATION"].map(clean_dest),
         "v": df["VENDNAME"].map(nm),
@@ -455,8 +488,8 @@ def render_vendor_route_dashboard():
 
     today = date.today()
     with st.container(key="vr_primary_filters"):
-        from_col, to_col, zone_col, branch_col, destination_col, type_col, action = st.columns(
-            [1.1, 1.1, 1, 1.2, 1.35, 1.2, .65],
+        from_col, to_col, manifest_col, type_col, action = st.columns(
+            [1.1, 1.1, 1.4, 1.4, .65],
             gap="small",
             vertical_alignment="bottom",
         )
@@ -469,6 +502,8 @@ def render_vendor_route_dashboard():
             format="DD/MM/YYYY", key="vr_to_date",
         )
         run = action.button("Run", use_container_width=True, key="vr_run")
+        zone_col, circle_col, branch_col = st.columns(3, gap="small")
+        dest_zone_col, dest_circle_col, destination_col = st.columns(3, gap="small")
 
     period = (from_date, to_date)
     if from_date > to_date:
@@ -478,28 +513,32 @@ def render_vendor_route_dashboard():
     if run:
         try:
             with st.spinner("Loading vendor route data..."):
-                st.session_state["vr_raw_with_hire"] = load_vendor_route_data(*period)
+                st.session_state["vr_raw_with_destination_v2"] = load_vendor_route_data(*period)
                 st.session_state["vr_loaded_period"] = tuple(period)
         except Exception as exc:
             st.error("Could not load data from SQL Server.")
             st.exception(exc)
             return
 
-    if st.session_state.get("vr_loaded_period") != period or "vr_raw_with_hire" not in st.session_state:
+    if st.session_state.get("vr_loaded_period") != period or "vr_raw_with_destination_v2" not in st.session_state:
         st.info("Select the date range and click Run to load data.")
         return
 
-    raw = st.session_state.get("vr_raw_with_hire")
+    raw = st.session_state.get("vr_raw_with_destination_v2")
     if raw is None or raw.empty:
         st.warning("No records found for this date range.")
         return
 
     raw = raw.reset_index(drop=True)
     d = prepare(raw)
-    d = filter_multiple(zone_col, d, "z", "Zone", "vr_zone_filter")
-    d = filter_multiple(branch_col, d, "b", "Branch (From)", "vr_from_branch")
-    d = filter_multiple(destination_col, d, "d", "Destination", "vr_destination")
+    d = filter_multiple(manifest_col, d, "manifest_type", "Manifest Type", "vr_manifest_type")
     d = filter_multiple(type_col, d, "vehicle_type", "Vehicle Type", "vr_vehicle_type")
+    d = filter_multiple(zone_col, d, "z", "Origin Zone", "vr_zone_filter")
+    d = filter_multiple(circle_col, d, "circle", "Origin Circle", "vr_origin_circle")
+    d = filter_multiple(branch_col, d, "b", "Origin Branch", "vr_from_branch")
+    d = filter_multiple(dest_zone_col, d, "dest_zone", "Destination Zone", "vr_dest_zone", split=True)
+    d = filter_multiple(dest_circle_col, d, "dest_circle", "Destination Circle", "vr_dest_circle", split=True)
+    d = filter_multiple(destination_col, d, "d", "Destination Branch", "vr_destination", split=True)
 
     search_col, multi_col = st.columns([3, 2], gap="small", vertical_alignment="bottom")
     q = search_col.text_input(
@@ -551,8 +590,10 @@ def render_vendor_route_dashboard():
             render_pending_aging(trips)
 
 
-def filter_multiple(column, data, field, label, key):
-    options = sorted(set(data[field]) - {""})
+def filter_multiple(column, data, field, label, key, split=False):
+    def tokens(value):
+        return {nm(part) for part in value.split(",") if nm(part)}
+    options = sorted({part for value in data[field] for part in tokens(value)} if split else set(data[field]) - {""})
     previous = st.session_state.get(key, [])
     if not isinstance(previous, (list, tuple)):
         previous = [previous] if previous else []
@@ -562,7 +603,12 @@ def filter_multiple(column, data, field, label, key):
     selected = column.multiselect(
         label, options, key=key, placeholder="All",
     )
-    return data if not selected else data.loc[data[field].isin(selected)]
+    if not selected:
+        return data
+    if split:
+        chosen = set(selected)
+        return data.loc[data[field].map(lambda value: bool(tokens(value) & chosen))]
+    return data.loc[data[field].isin(selected)]
 
 
 def filter_options(column, data, field, label, key):
