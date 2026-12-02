@@ -267,6 +267,7 @@ def prepare(df: pd.DataFrame) -> pd.DataFrame:
         "d": df["DESTINATION"].map(clean_dest),
         "v": df["VENDNAME"].map(nm),
         "vendor_code": df["PAIDTOVENDCODE"].map(nm),
+        "contact": df["CONTACTNO"].map(nm),
         "vehicle_type": df["VEHICLTYPE"].map(nm),
         "lhc": df["LHCNO"].map(nm).str.upper(),
         "lhc_date": df["LHCDT"],
@@ -295,6 +296,8 @@ def build(d: pd.DataFrame):
         R["v"][r.v] = R["v"].get(r.v, 0) + 1
         V = vendors.setdefault(r.v, dict(v=r.v, n=0, a=0.0, p=0.0, r={}))
         V["n"] += 1; V["a"] += r.a; V["p"] += r.p
+        if r.contact:
+            V.setdefault("contacts", set()).add(r.contact)
         V["r"][r.k] = dict(b=r.b, d=r.d, n=V["r"].get(r.k, {}).get("n", 0) + 1)
     return list(routes.values()), list(vendors.values())
 
@@ -396,6 +399,15 @@ CSS = """
     }
     .vr-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+/* Keep selected chips on one horizontally scrollable line. */
+.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+    height: 38px !important; min-height: 38px !important; max-height: 38px !important;
+}
+.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:first-child {
+    flex-wrap: nowrap !important; overflow-x: auto !important; overflow-y: hidden !important;
+    min-width: 0; scrollbar-width: thin;
+}
+.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="tag"] {flex-shrink: 0; max-width: 180px;}
 </style>
 """
 
@@ -468,7 +480,9 @@ def render_vendor_view(vendors, keys):
             for _, x in V["rl"]
         )
         cards.append(
-            f"<div class='vr-vc'><h3>{esc(V['v'])}</h3><div class='m'>{len(V['rl'])} route · "
+            f"<div class='vr-vc'><h3>{esc(V['v'])}</h3>"
+            f"<div class='m'>Contact: {esc(', '.join(sorted(V.get('contacts', set()))) or '—')}</div>"
+            f"<div class='m'>{len(V['rl'])} route · "
             f"{V['n']} LHC · {inr(V['a'])}{pend}</div><ul>{lis}</ul></div>"
         )
     st.markdown("<div class='vr-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
@@ -575,7 +589,7 @@ def render_vendor_route_dashboard():
         render_rate_comparison(d)
     else:
         trips = d.loc[d["lhc"].ne("")].drop_duplicates(
-            subset=d.columns.difference(["hire"])
+            subset=d.columns.difference(["hire", "contact"])
         )
         conflicts = trips["lhc"].duplicated(keep=False)
         if conflicts.any():
@@ -636,6 +650,7 @@ def count_vendor_vehicles(data):
             **{
                 "Vendor": ("v", "first"),
                 "Vendor Code": ("vendor_code", "first"),
+                "Contact Number": ("contact", unique_labels),
                 "Unique Vehicles": ("registration", "nunique"),
             }
         )
@@ -650,24 +665,33 @@ def render_vehicle_insight(data):
         st.info("No vendors match the selected filters.")
         return
     summary = count_vendor_vehicles(data)
-    show_insight_table(summary)
-    options = list(
-        data.loc[:, ["vendor_code", "v"]]
-        .assign(v=lambda frame: frame["v"].where(frame["vendor_code"].eq(""), ""))
-        .drop_duplicates().itertuples(index=False, name=None)
-    )
-    names = data.drop_duplicates("vendor_code").set_index("vendor_code")["v"].to_dict()
-    selected = st.selectbox(
+    st.caption("Select a vendor row to view its vehicle numbers, or use the dropdown below.")
+    import inspect
+    import hashlib
+    signature = hashlib.sha256(summary.to_json().encode()).hexdigest()[:16]
+    selected = None
+    if "on_select" in inspect.signature(st.dataframe).parameters:
+        event = st.dataframe(summary, hide_index=True, use_container_width=True,
+                             key="vr_vehicle_table_" + signature,
+                             on_select="rerun", selection_mode="single-row")
+        rows = event.selection.rows
+        if rows and rows[0] < len(summary):
+            row = summary.iloc[rows[0]]
+            selected = (row["Vendor Code"], row["Vendor"])
+    else:
+        show_insight_table(summary)
+    options = list(summary[["Vendor Code", "Vendor"]].itertuples(index=False, name=None))
+    fallback = st.selectbox(
         "Vendor vehicle details", [None, *options],
-        format_func=lambda key: (
-            "Select a vendor" if key is None else
-            f"{names[key[0]]} ({key[0]})" if key[0] else (key[1] or "Unknown vendor")
-        ),
-        key="vr_vehicle_drilldown",
+        format_func=lambda key: "Select a vendor" if key is None else
+            f"{key[1]} ({key[0]})" if key[0] else (key[1] or "Unknown vendor"),
+        key="vr_vehicle_drilldown_" + signature,
     )
+    selected = selected or fallback
     if selected is None:
         return
     code, name = selected
+    st.markdown("**Vehicle numbers — " + esc(name) + "**")
     vendor = data["vendor_code"].eq(code)
     if not code:
         vendor &= data["v"].eq(name)
