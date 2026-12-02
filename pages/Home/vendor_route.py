@@ -496,10 +496,10 @@ def render_vendor_route_dashboard():
 
     raw = raw.reset_index(drop=True)
     d = prepare(raw)
-    d = filter_options(zone_col, d, "z", "Zone", "vr_zone_filter")
-    d = filter_options(branch_col, d, "b", "Branch (From)", "vr_from_branch")
-    d = filter_options(destination_col, d, "d", "Destination", "vr_destination")
-    d = filter_options(type_col, d, "vehicle_type", "Vehicle Type", "vr_vehicle_type")
+    d = filter_multiple(zone_col, d, "z", "Zone", "vr_zone_filter")
+    d = filter_multiple(branch_col, d, "b", "Branch (From)", "vr_from_branch")
+    d = filter_multiple(destination_col, d, "d", "Destination", "vr_destination")
+    d = filter_multiple(type_col, d, "vehicle_type", "Vehicle Type", "vr_vehicle_type")
 
     search_col, multi_col = st.columns([3, 2], gap="small", vertical_alignment="bottom")
     q = search_col.text_input(
@@ -549,6 +549,20 @@ def render_vendor_route_dashboard():
             render_vendor_dependency(trips)
         else:
             render_pending_aging(trips)
+
+
+def filter_multiple(column, data, field, label, key):
+    options = sorted(set(data[field]) - {""})
+    previous = st.session_state.get(key, [])
+    if not isinstance(previous, (list, tuple)):
+        previous = [previous] if previous else []
+    valid = [value for value in previous if value in options]
+    if st.session_state.get(key) != valid:
+        st.session_state[key] = valid
+    selected = column.multiselect(
+        label, options, key=key, placeholder="All",
+    )
+    return data if not selected else data.loc[data[field].isin(selected)]
 
 
 def filter_options(column, data, field, label, key):
