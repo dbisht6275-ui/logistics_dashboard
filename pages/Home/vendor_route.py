@@ -400,15 +400,32 @@ CSS = """
     }
     .vr-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-/* Keep selected chips on one horizontally scrollable line. */
-.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
-    height: 38px !important; min-height: 38px !important; max-height: 38px !important;
+/* Fixed-height multiselects across the entire Vendor Route page. */
+.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
+    height: 38px !important;
+    min-height: 38px !important;
+    max-height: 38px !important;
+    flex-wrap: nowrap !important;
+    overflow: hidden !important;
 }
-.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:first-child {
-    flex-wrap: nowrap !important; overflow-x: auto !important; overflow-y: hidden !important;
-    min-width: 0; scrollbar-width: thin;
+.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:first-child {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    min-width: 0 !important;
+    max-height: 36px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: thin;
 }
-.st-key-vr_primary_filters [data-testid="stMultiSelect"] [data-baseweb="tag"] {flex-shrink: 0; max-width: 180px;}
+.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="tag"] {
+    flex: 0 0 auto !important;
+    max-width: 180px;
+    white-space: nowrap !important;
+}
+.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:last-child {
+    flex-shrink: 0 !important;
+}
 </style>
 """
 
