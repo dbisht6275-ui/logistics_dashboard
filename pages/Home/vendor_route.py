@@ -400,32 +400,6 @@ CSS = """
     }
     .vr-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-/* Fixed-height multiselects across the entire Vendor Route page. */
-.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div {
-    height: 38px !important;
-    min-height: 38px !important;
-    max-height: 38px !important;
-    flex-wrap: nowrap !important;
-    overflow: hidden !important;
-}
-.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:first-child {
-    display: flex !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    min-width: 0 !important;
-    max-height: 36px !important;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-    scrollbar-width: thin;
-}
-.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="tag"] {
-    flex: 0 0 auto !important;
-    max-width: 180px;
-    white-space: nowrap !important;
-}
-.st-key-vendor_route_page [data-testid="stMultiSelect"] [data-baseweb="select"] > div > div:last-child {
-    flex-shrink: 0 !important;
-}
 </style>
 """
 
@@ -632,9 +606,28 @@ def filter_multiple(column, data, field, label, key, split=False):
     valid = [value for value in previous if value in options]
     if st.session_state.get(key) != valid:
         st.session_state[key] = valid
-    selected = column.multiselect(
-        label, options, key=key, placeholder="All",
-    )
+    column.caption(label)
+    with column.popover("All" if not valid else f"{len(valid)} selected", use_container_width=True):
+        search = st.text_input("Search options", key=f"{key}_search")
+        visible = [v for v in options if search.casefold() in v.casefold()]
+        def update_selection(value, widget_key):
+            current = set(st.session_state.get(key, []))
+            if st.session_state[widget_key]:
+                current.add(value)
+            else:
+                current.discard(value)
+            st.session_state[key] = sorted(current)
+        def set_selection(values):
+            st.session_state[key] = sorted(values)
+        c1, c2 = st.columns(2)
+        c1.button("Select all", key=f"{key}_all", on_click=set_selection, args=(options,))
+        c2.button("Clear all", key=f"{key}_clear", on_click=set_selection, args=([],))
+        with st.container(height=240):
+            for value in visible:
+                widget_key = f"{key}_check_{value}"
+                st.session_state[widget_key] = value in valid
+                st.checkbox(value, key=widget_key, on_change=update_selection, args=(value, widget_key))
+    selected = valid
     if not selected:
         return data
     if split:
