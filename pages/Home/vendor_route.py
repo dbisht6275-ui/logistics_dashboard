@@ -455,26 +455,27 @@ def render_vendor_route_dashboard():
 
     today = date.today()
     with st.container(key="vr_primary_filters"):
-        dates, zone_col, branch_col, destination_col, type_col, action = st.columns(
-            [2.2, 1, 1.2, 1.35, 1.2, .65],
+        from_col, to_col, zone_col, branch_col, destination_col, type_col, action = st.columns(
+            [1.1, 1.1, 1, 1.2, 1.35, 1.2, .65],
             gap="small",
             vertical_alignment="bottom",
         )
-        period = dates.date_input(
-            "LHC date range", value=(today - timedelta(days=7), today),
-            format="DD/MM/YYYY", key="vr_period",
+        from_date = from_col.date_input(
+            "From Date", value=today - timedelta(days=7),
+            format="DD/MM/YYYY", key="vr_from_date",
+        )
+        to_date = to_col.date_input(
+            "To Date", value=today,
+            format="DD/MM/YYYY", key="vr_to_date",
         )
         run = action.button("Run", use_container_width=True, key="vr_run")
 
-    if not (isinstance(period, (tuple, list)) and len(period) == 2):
-        st.info("Select both the start and end dates.")
+    period = (from_date, to_date)
+    if from_date > to_date:
+        st.warning("From Date must not be later than To Date.")
         return
 
-    if (
-        "vr_raw_with_hire" not in st.session_state
-        or st.session_state.get("vr_loaded_period") != tuple(period)
-        or run
-    ):
+    if run:
         try:
             with st.spinner("Loading vendor route data..."):
                 st.session_state["vr_raw_with_hire"] = load_vendor_route_data(*period)
@@ -483,6 +484,10 @@ def render_vendor_route_dashboard():
             st.error("Could not load data from SQL Server.")
             st.exception(exc)
             return
+
+    if st.session_state.get("vr_loaded_period") != period or "vr_raw_with_hire" not in st.session_state:
+        st.info("Select the date range and click Run to load data.")
+        return
 
     raw = st.session_state.get("vr_raw_with_hire")
     if raw is None or raw.empty:
