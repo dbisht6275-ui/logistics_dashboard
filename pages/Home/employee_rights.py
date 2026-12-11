@@ -42,7 +42,36 @@ _GRANTED = """(
     OR COALESCE(VR.PRINTREC, 0) <> 0
 )"""
 
-_EMPLOYEE_QUERY = text(f"""
+_USER_RIGHTS_JOIN = """LEFT JOIN USERMAST AS U
+    ON (U.USERCODE = VR.ROLE_USER_CODE OR U.ROLECODE = RR.ROLECODE)
+   AND (U.ROLECODE IS NULL OR U.ROLECODE <> 'R373')"""
+_CREATE_RIGHTS_ACCOUNTS = text("""
+SELECT M.RIGHTS_CODE, M.USERCODE, M.USERNAME, M.USERGROUPCODE,
+       M.ROLECODE, M.EMPLOYEEID, M.BRANCHCODE
+INTO #EmployeeRightsAccounts
+FROM (
+    SELECT U.USERCODE AS RIGHTS_CODE, U.USERCODE, U.USERNAME, U.USERGROUPCODE,
+           U.ROLECODE, U.EMPLOYEEID, U.BRANCHCODE
+    FROM USERMAST AS U
+    WHERE U.ROLECODE IS NULL OR U.ROLECODE <> 'R373'
+
+    UNION ALL
+
+    SELECT U.ROLECODE, U.USERCODE, U.USERNAME, U.USERGROUPCODE,
+           U.ROLECODE, U.EMPLOYEEID, U.BRANCHCODE
+    FROM USERMAST AS U
+    WHERE U.ROLECODE <> 'R373'
+      AND (U.USERCODE IS NULL OR U.ROLECODE <> U.USERCODE)
+      AND EXISTS (SELECT 1 FROM ROLEMAST AS R WHERE R.ROLECODE = U.ROLECODE)
+) AS M
+""")
+_INDEX_RIGHTS_ACCOUNTS = text("""
+CREATE CLUSTERED INDEX IX_EmployeeRightsAccounts_RightsCode
+ON #EmployeeRightsAccounts (RIGHTS_CODE)
+""")
+_DROP_RIGHTS_ACCOUNTS = text("DROP TABLE IF EXISTS #EmployeeRightsAccounts")
+
+_EMPLOYEE_SQL = f"""
 SELECT CASE WHEN VR.ROLE_USER_CODE = U.USERCODE THEN 'Direct User'
             WHEN RR.ROLECODE IS NOT NULL THEN 'Role'
             ELSE 'Unlinked' END AS [Rights Source],
@@ -56,9 +85,7 @@ SELECT CASE WHEN VR.ROLE_USER_CODE = U.USERCODE THEN 'Direct User'
        CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
 LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
-LEFT JOIN USERMAST AS U
-    ON (U.USERCODE = VR.ROLE_USER_CODE OR U.ROLECODE = RR.ROLECODE)
-   AND (U.ROLECODE IS NULL OR U.ROLECODE <> 'R373')
+{_USER_RIGHTS_JOIN}
 LEFT JOIN ROLEMAST AS URR ON URR.ROLECODE = U.ROLECODE
 LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
@@ -69,7 +96,12 @@ WHERE (:granted_only = 0 OR (COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CON
   AND (:employee_id = '' OR CONVERT(NVARCHAR(50), U.EMPLOYEEID) = :employee_id)
   AND (:employee_name = '' OR CHARINDEX(UPPER(:employee_name), UPPER(EMP.EMPNAME)) > 0)
 ORDER BY EMP.EMPNAME, U.USERCODE, VR.MODULENAME, VR.MENUNAME
-""")
+"""
+_EMPLOYEE_QUERY = text(_EMPLOYEE_SQL)
+_ALL_EMPLOYEES_QUERY = text(_EMPLOYEE_SQL.replace(
+    _USER_RIGHTS_JOIN,
+    "LEFT JOIN #EmployeeRightsAccounts AS U ON U.RIGHTS_CODE = VR.ROLE_USER_CODE",
+))
 
 _UNASSIGNED_QUERY = text(f"""
 WITH MenuRights AS (
@@ -89,6 +121,15 @@ FROM MenuRights
 WHERE HasRights = 0
 ORDER BY MODULENAME, MENUNAME, MENUCODE
 """)
+
+
+def _load_all_employee_rights(connection, params):
+    connection.execute(_CREATE_RIGHTS_ACCOUNTS)
+    try:
+        connection.execute(_INDEX_RIGHTS_ACCOUNTS)
+        return pd.read_sql_query(_ALL_EMPLOYEES_QUERY, connection, params=params)
+    finally:
+        connection.execute(_DROP_RIGHTS_ACCOUNTS)
 
 
 def _prepare_grid(data):
@@ -242,7 +283,11 @@ def show_employee_rights():
             }
         try:
             with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
-                data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
+                if by_employee and not search_employees:
+                    rows = _load_all_employee_rights(connection, params)
+                else:
+                    rows = pd.read_sql_query(query, connection, params=params)
+                data = _prepare_grid(rows)
         except Exception:
             logger.exception("Failed to load %s", report)
             st.error("Unable to load the report. Check the application logs for details.")
@@ -269,6 +314,12 @@ def show_employee_rights():
         accounts = visible["ERP User Code"].nunique()
         summary += f" · {employees:,} employees · {accounts:,} ERP user codes"
     st.caption(summary)
+    if not visible.empty and "Menu Type" in visible:
+        menu_types = visible["Menu Type"].astype("string").fillna("").str.strip()
+        counts = menu_types.str.upper().replace("", "(Blank)").value_counts()
+        st.caption("Menu type counts · " + " · ".join(
+            f"{menu_type} {count:,}" for menu_type, count in counts.items()
+        ))
 
     if visible.empty:
         st.info("No records match the selected filters.")
