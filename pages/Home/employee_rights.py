@@ -29,14 +29,25 @@ _MENU_COLUMNS = {
     "rights": "Rights",
     "role_user_code": "Rights User Code",
 }
-_EMPLOYEE_FILTERS = ("Assigned Role", "Menu Type", *_PERMISSION_COLUMNS.values())
+_MENU_FILTERS = ("Module", "Menu Type", "Menu Name")
+_EMPLOYEE_FILTERS = (
+    "Employee", "Assigned Role", *_MENU_FILTERS, "Rights Status",
+    *_PERMISSION_COLUMNS.values(),
+)
+_GRANTED = """(
+    COALESCE(VR.RIGHTS, '') LIKE '%[^0 ]%'
+    OR COALESCE(VR.ADDREC, 0) <> 0 OR COALESCE(VR.UPDATEREC, 0) <> 0
+    OR COALESCE(VR.DELETEREC, 0) <> 0 OR COALESCE(VR.CANCELREC, 0) <> 0
+    OR COALESCE(VR.PRINTREC, 0) <> 0
+)"""
 
-_EMPLOYEE_QUERY = text("""
+_EMPLOYEE_QUERY = text(f"""
 SELECT RR.ROLENAME AS [Matched Role], U.USERGROUPCODE AS [User Group],
        BR.STNNAME AS [Employee Branch], U.EMPLOYEEID AS [Employee ID],
        EMP.EMPNAME AS [Employee Name], DPT.DEPTNAME AS [Department Name],
        U.USERCODE AS [ERP User Code], U.USERNAME AS [ERP Username],
-       U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role], VR.*
+       U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role],
+       CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
 INNER JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
@@ -50,7 +61,7 @@ WHERE U.ROLECODE <> 'R373'
 ORDER BY EMP.EMPNAME, U.USERCODE, VR.MODULENAME, VR.MENUNAME
 """)
 
-_UNASSIGNED_QUERY = text("""
+_UNASSIGNED_QUERY = text(f"""
 WITH MenuRights AS (
     SELECT VR.MENUCODE,
            MAX(VR.MODULENAME) AS MODULENAME,
@@ -58,14 +69,7 @@ WITH MenuRights AS (
            MAX(VR.MENUTYPE) AS MENUTYPE,
            MAX(CASE
                WHEN NULLIF(LTRIM(RTRIM(VR.ROLE_USER_CODE)), '') IS NOT NULL
-                AND (
-                    COALESCE(VR.RIGHTS, '') LIKE '%[^0 ]%'
-                    OR COALESCE(VR.ADDREC, 0) <> 0
-                    OR COALESCE(VR.UPDATEREC, 0) <> 0
-                    OR COALESCE(VR.DELETEREC, 0) <> 0
-                    OR COALESCE(VR.CANCELREC, 0) <> 0
-                    OR COALESCE(VR.PRINTREC, 0) <> 0
-                ) THEN 1 ELSE 0 END) AS HasRights
+                AND {_GRANTED} THEN 1 ELSE 0 END) AS HasRights
     FROM VIEWRIGHTS AS VR
     WHERE NULLIF(LTRIM(RTRIM(VR.MENUCODE)), '') IS NOT NULL
     GROUP BY VR.MENUCODE
@@ -89,9 +93,14 @@ def _filter_grid(data, filters, report):
     visible = data
     layout = st.columns(3)
     for index, name in enumerate(filters):
-        if name not in data:
+        if name != "Employee" and name not in data:
             continue
-        if name in _PERMISSION_COLUMNS.values():
+        if name == "Employee":
+            ids = data["Employee ID"].astype(str)
+            names = data["Employee Name"].fillna("").astype(str).str.strip()
+            labels = (names + " (" + ids + ")").where(names.ne(""), ids)
+            options = sorted(labels.unique(), key=str.casefold)
+        elif name in _PERMISSION_COLUMNS.values():
             values = pd.to_numeric(data[name], errors="coerce").fillna(0)
             labels = values.ne(0).map({True: "Yes", False: "No"})
             options = ["Yes", "No"]
@@ -108,6 +117,23 @@ def _filter_grid(data, filters, report):
     return visible
 
 
+def _clear_filters(result_key, filters):
+    for name in filters:
+        st.session_state.pop(f"{result_key}:{name}", None)
+
+
+def _csv_bytes(data):
+    # Prefix formula-like text values so spreadsheets open them as text.
+    export = data.copy()
+    for name in export.select_dtypes(include=["object", "string"]).columns:
+        export[name] = export[name].map(
+            lambda value: "'" + value
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+            else value
+        )
+    return export.to_csv(index=False).encode("utf-8-sig")
+
+
 def show_employee_rights():
     """Render the employee ERP rights report inside the authenticated app."""
     role = str(st.session_state.get("role", "")).strip().lower()
@@ -121,6 +147,7 @@ def show_employee_rights():
         key="employee_erp_rights_report_type",
     )
     by_employee = report == _EMPLOYEE_REPORT
+    filters = _EMPLOYEE_FILTERS if by_employee else _MENU_FILTERS
     with st.form(f"employee_erp_rights_search:{report}"):
         if by_employee:
             id_col, name_col = st.columns(2)
@@ -147,9 +174,7 @@ def show_employee_rights():
             st.error("Unable to load the report. Check the application logs for details.")
             return
 
-        filters = _EMPLOYEE_FILTERS if by_employee else ("Menu Type",)
-        for name in filters:
-            st.session_state.pop(f"{result_key}:{name}", None)
+        _clear_filters(result_key, filters)
         st.session_state[result_key] = data
 
     data = st.session_state.get(result_key)
@@ -159,8 +184,10 @@ def show_employee_rights():
         st.info("No matching records found.")
         return
 
-    filters = _EMPLOYEE_FILTERS if by_employee else ("Menu Type",)
-    visible = _filter_grid(data, filters, report)
+    with st.expander("Filter results", expanded=True):
+        st.button("Clear filters", key=f"{result_key}:clear",
+                  on_click=_clear_filters, args=(result_key, filters))
+        visible = _filter_grid(data, filters, report)
 
     if by_employee:
         rows, accounts, roles = st.columns(3)
@@ -173,4 +200,9 @@ def show_employee_rights():
     if visible.empty:
         st.info("No records match the selected filters.")
         return
+    st.download_button(
+        "Download filtered rows (CSV)", _csv_bytes(visible),
+        file_name="employee_rights.csv" if by_employee else "menus_without_rights.csv",
+        mime="text/csv", key=f"{result_key}:download",
+    )
     st.dataframe(visible, use_container_width=True, hide_index=True)
