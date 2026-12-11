@@ -151,70 +151,110 @@ def show_employee_rights():
         st.error("This report is available to administrators only.")
         return
 
-    heading, selector = st.columns([3, 2])
-    with heading:
-        st.markdown("#### Employee ERP Rights")
-    with selector:
-        report = st.selectbox(
-            "Report", (_EMPLOYEE_REPORT, _UNASSIGNED_REPORT),
-            key="employee_erp_rights_report_type", label_visibility="collapsed",
-        )
+    st.markdown("""
+    <style>
+    [data-testid="stMainBlockContainer"]:has(.erp-rights-heading),
+    .block-container:has(.erp-rights-heading) {
+        padding-top: 2.5rem !important;
+    }
+    .st-key-erp_rights_controls [data-testid="stVerticalBlock"] {
+        gap: .5rem;
+    }
+    .erp-rights-heading {
+        display: flex;
+        align-items: center;
+        min-height: 2.5rem;
+        margin: 0;
+        padding: .35rem .85rem;
+        border-left: 4px solid #47bccc;
+        border-radius: .45rem;
+        background: linear-gradient(105deg, #112b4d, #174767);
+        color: #fff;
+        font-size: 1.08rem;
+        font-weight: 700;
+        line-height: 1.3;
+    }
+    </style>
+    """, unsafe_allow_html=True)
 
-    by_employee = report == _EMPLOYEE_REPORT
-    filters = _EMPLOYEE_FILTERS if by_employee else _MENU_FILTERS
-    result_key = f"{_RESULT_KEY}:{report}"
-    with st.expander("Search & filters", expanded=True):
-        search_employees = by_employee and st.selectbox(
-            "Employee scope", ("Search employees", "All employees"),
-            key="employee_erp_rights_scope",
-        ) == "Search employees"
+    with st.container(key="erp_rights_controls"):
+        heading, selector = st.columns([3, 1], vertical_alignment="center")
+        with heading:
+            st.markdown(
+                '<h1 class="erp-rights-heading" style="color:#fff;font-size:1.08rem;'
+                'padding:.35rem .85rem">Employee ERP Rights</h1>',
+                unsafe_allow_html=True,
+            )
+        with selector:
+            report = st.selectbox(
+                "Report", (_EMPLOYEE_REPORT, _UNASSIGNED_REPORT),
+                key="employee_erp_rights_report_type", label_visibility="collapsed",
+            )
 
+        by_employee = report == _EMPLOYEE_REPORT
+        filters = _EMPLOYEE_FILTERS if by_employee else _MENU_FILTERS
+        result_key = f"{_RESULT_KEY}:{report}"
         employee_id = employee_name = ""
-        with st.form(f"employee_erp_rights_search:{report}"):
+        search_employees = False
+        if by_employee:
+            scope_col, form_col = st.columns([1, 4], vertical_alignment="bottom")
+            search_employees = scope_col.selectbox(
+                "Employee scope", ("Search employees", "All employees"),
+                key="employee_erp_rights_scope",
+            ) == "Search employees"
+        else:
+            form_col = st.container()
+
+        with form_col, st.form(f"employee_erp_rights_search:{report}", border=False):
             if by_employee:
-                rights_scope = st.selectbox(
+                widths = [1, 2, 1.3, 1] if search_employees else [2, 1]
+                fields = st.columns(widths, vertical_alignment="bottom")
+                if search_employees:
+                    employee_id = fields[0].text_input("Employee ID", max_chars=50).strip()
+                    employee_name = fields[1].text_input("Employee Name", max_chars=150).strip()
+                rights_scope = fields[-2].selectbox(
                     "Rights rows", ("Granted only", "All records"),
                     index=0 if search_employees else 1,
                     key=f"employee_rights_row_scope:{search_employees}",
                 )
-            if search_employees:
-                id_col, name_col = st.columns(2)
-                employee_id = id_col.text_input("Employee ID", max_chars=50).strip()
-                employee_name = name_col.text_input("Employee Name", max_chars=150).strip()
-            submitted = st.form_submit_button("Run Report", type="primary")
+                with fields[-1]:
+                    submitted = st.form_submit_button("Run Report", type="primary")
+            else:
+                submitted = st.form_submit_button("Run Report", type="primary")
 
-        if submitted:
-            st.session_state.pop(result_key, None)
-            if search_employees and not (employee_id or employee_name):
-                st.warning("Enter an Employee ID or Employee Name, or select All employees.")
-                return
-
-            query = _EMPLOYEE_QUERY if by_employee else _UNASSIGNED_QUERY
-            params = {}
-            if by_employee:
-                params = {
-                    "employee_id": employee_id,
-                    "employee_name": employee_name,
-                    "granted_only": int(rights_scope == "Granted only"),
-                }
-            try:
-                with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
-                    data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
-            except Exception:
-                logger.exception("Failed to load %s", report)
-                st.error("Unable to load the report. Check the application logs for details.")
-                return
-
-            _clear_filters(result_key, filters)
-            st.session_state[result_key] = data
-
-        data = st.session_state.get(result_key)
-        if data is None:
-            return
-        if data.empty:
-            st.info("No matching records found.")
+    if submitted:
+        st.session_state.pop(result_key, None)
+        if search_employees and not (employee_id or employee_name):
+            st.warning("Enter an Employee ID or Employee Name, or select All employees.")
             return
 
+        query = _EMPLOYEE_QUERY if by_employee else _UNASSIGNED_QUERY
+        params = {}
+        if by_employee:
+            params = {
+                "employee_id": employee_id,
+                "employee_name": employee_name,
+                "granted_only": int(rights_scope == "Granted only"),
+            }
+        try:
+            with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
+                data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
+        except Exception:
+            logger.exception("Failed to load %s", report)
+            st.error("Unable to load the report. Check the application logs for details.")
+            return
+
+        _clear_filters(result_key, filters)
+        st.session_state[result_key] = data
+
+    data = st.session_state.get(result_key)
+    if data is None:
+        return
+    if data.empty:
+        st.info("No matching records found.")
+        return
+
+    with st.expander("Filter results", expanded=False):
         visible = _filter_grid(data, filters, report)
         st.button("Clear filters", key=f"{result_key}:clear",
                   on_click=_clear_filters, args=(result_key, filters))
