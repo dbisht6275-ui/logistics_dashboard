@@ -31,7 +31,7 @@ _MENU_COLUMNS = {
 }
 _MENU_FILTERS = ("Module", "Menu Type", "Menu Name")
 _EMPLOYEE_FILTERS = (
-    "Employee", "Assigned Role", *_MENU_FILTERS, "Rights Status",
+    "Employee", "Assigned Role", "Employee Branch", "Department Name", *_MENU_FILTERS,
     *_PERMISSION_COLUMNS.values(),
 )
 _GRANTED = """(
@@ -41,13 +41,13 @@ _GRANTED = """(
     OR COALESCE(VR.PRINTREC, 0) <> 0
 )"""
 
-_EMPLOYEE_QUERY = text(f"""
+_EMPLOYEE_QUERY = text("""
 SELECT RR.ROLENAME AS [Matched Role], U.USERGROUPCODE AS [User Group],
        BR.STNNAME AS [Employee Branch], U.EMPLOYEEID AS [Employee ID],
        EMP.EMPNAME AS [Employee Name], DPT.DEPTNAME AS [Department Name],
        U.USERCODE AS [ERP User Code], U.USERNAME AS [ERP Username],
        U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role],
-       CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
+       'Granted' AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
 INNER JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
@@ -56,6 +56,9 @@ LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
 LEFT JOIN STATIONMAST AS BR ON BR.STNCODE = U.BRANCHCODE
 WHERE U.ROLECODE <> 'R373'
+  AND COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
+    + COALESCE(CONVERT(INT, VR.CANCELREC), 0) + COALESCE(CONVERT(INT, VR.DELETEREC), 0)
+    + COALESCE(CONVERT(INT, VR.PRINTREC), 0) > 0
   AND (:employee_id = '' OR CONVERT(NVARCHAR(50), U.EMPLOYEEID) = :employee_id)
   AND (:employee_name = '' OR CHARINDEX(UPPER(:employee_name), UPPER(EMP.EMPNAME)) > 0)
 ORDER BY EMP.EMPNAME, U.USERCODE, VR.MODULENAME, VR.MENUNAME
@@ -141,61 +144,68 @@ def show_employee_rights():
         st.error("This report is available to administrators only.")
         return
 
-    st.title("Employee ERP Rights")
-    report = st.radio(
-        "Report", (_EMPLOYEE_REPORT, _UNASSIGNED_REPORT), horizontal=True,
-        key="employee_erp_rights_report_type",
-    )
+    heading, selector = st.columns([3, 2])
+    with heading:
+        st.markdown("#### Employee ERP Rights")
+    with selector:
+        report = st.selectbox(
+            "Report", (_EMPLOYEE_REPORT, _UNASSIGNED_REPORT),
+            key="employee_erp_rights_report_type", label_visibility="collapsed",
+        )
+
     by_employee = report == _EMPLOYEE_REPORT
     filters = _EMPLOYEE_FILTERS if by_employee else _MENU_FILTERS
-    with st.form(f"employee_erp_rights_search:{report}"):
-        if by_employee:
-            id_col, name_col = st.columns(2)
-            employee_id = id_col.text_input("Employee ID", max_chars=50).strip()
-            employee_name = name_col.text_input("Employee Name", max_chars=150).strip()
-        else:
-            st.caption("Menus in VIEWRIGHTS with no permission granted to any user or role.")
-        submitted = st.form_submit_button("Run Report", type="primary")
-
     result_key = f"{_RESULT_KEY}:{report}"
-    if submitted:
-        st.session_state.pop(result_key, None)
-        if by_employee and not (employee_id or employee_name):
-            st.warning("Enter an Employee ID or Employee Name.")
+    with st.expander("Search & filters", expanded=True):
+        search_employees = by_employee and st.selectbox(
+            "Employee scope", ("Search employees", "All employees"),
+            key="employee_erp_rights_scope",
+        ) == "Search employees"
+
+        employee_id = employee_name = ""
+        with st.form(f"employee_erp_rights_search:{report}"):
+            if search_employees:
+                id_col, name_col = st.columns(2)
+                employee_id = id_col.text_input("Employee ID", max_chars=50).strip()
+                employee_name = name_col.text_input("Employee Name", max_chars=150).strip()
+            submitted = st.form_submit_button("Run Report", type="primary")
+
+        if submitted:
+            st.session_state.pop(result_key, None)
+            if search_employees and not (employee_id or employee_name):
+                st.warning("Enter an Employee ID or Employee Name, or select All employees.")
+                return
+
+            query = _EMPLOYEE_QUERY if by_employee else _UNASSIGNED_QUERY
+            params = {"employee_id": employee_id, "employee_name": employee_name} if by_employee else {}
+            try:
+                with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
+                    data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
+            except Exception:
+                logger.exception("Failed to load %s", report)
+                st.error("Unable to load the report. Check the application logs for details.")
+                return
+
+            _clear_filters(result_key, filters)
+            st.session_state[result_key] = data
+
+        data = st.session_state.get(result_key)
+        if data is None:
+            return
+        if data.empty:
+            st.info("No matching records found.")
             return
 
-        query = _EMPLOYEE_QUERY if by_employee else _UNASSIGNED_QUERY
-        params = {"employee_id": employee_id, "employee_name": employee_name} if by_employee else {}
-        try:
-            with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
-                data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
-        except Exception:
-            logger.exception("Failed to load %s", report)
-            st.error("Unable to load the report. Check the application logs for details.")
-            return
-
-        _clear_filters(result_key, filters)
-        st.session_state[result_key] = data
-
-    data = st.session_state.get(result_key)
-    if data is None:
-        return
-    if data.empty:
-        st.info("No matching records found.")
-        return
-
-    with st.expander("Filter results", expanded=True):
+        visible = _filter_grid(data, filters, report)
         st.button("Clear filters", key=f"{result_key}:clear",
                   on_click=_clear_filters, args=(result_key, filters))
-        visible = _filter_grid(data, filters, report)
 
+    summary = f"{len(visible):,} of {len(data):,} rows"
     if by_employee:
-        rows, accounts, roles = st.columns(3)
-        rows.metric("Rights rows", f"{len(visible):,} / {len(data):,}")
-        accounts.metric("ERP user codes", visible["ERP User Code"].nunique())
-        roles.metric("Assigned roles", visible["Assigned Role Code"].nunique())
-    else:
-        st.metric("Menus without rights", f"{len(visible):,} / {len(data):,}")
+        employees = visible["Employee ID"].nunique()
+        accounts = visible["ERP User Code"].nunique()
+        summary += f" · {employees:,} employees · {accounts:,} ERP user codes"
+    st.caption(summary)
 
     if visible.empty:
         st.info("No records match the selected filters.")
