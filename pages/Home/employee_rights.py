@@ -32,7 +32,7 @@ _MENU_COLUMNS = {
 _MENU_FILTERS = ("Module", "Menu Type", "Menu Name")
 _EMPLOYEE_FILTERS = (
     "Employee", "Assigned Role", "Employee Branch", "Department Name", "Resigned",
-    *_MENU_FILTERS,
+    *_MENU_FILTERS, "Rights Status",
     *_PERMISSION_COLUMNS.values(),
 )
 _GRANTED = """(
@@ -42,14 +42,14 @@ _GRANTED = """(
     OR COALESCE(VR.PRINTREC, 0) <> 0
 )"""
 
-_EMPLOYEE_QUERY = text("""
+_EMPLOYEE_QUERY = text(f"""
 SELECT U.USERGROUPCODE AS [User Group],
        BR.STNNAME AS [Employee Branch], U.EMPLOYEEID AS [Employee ID],
        EMP.EMPNAME AS [Employee Name], CONVERT(CHAR(10), EMP.RESIGNDT, 105) AS [Resign Date],
        DPT.DEPTNAME AS [Department Name],
        U.USERCODE AS [ERP User Code], U.USERNAME AS [ERP Username],
        U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role],
-       'Granted' AS [Rights Status], VR.*
+       CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
 INNER JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS URR ON URR.ROLECODE = U.ROLECODE
@@ -57,9 +57,9 @@ LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
 LEFT JOIN STATIONMAST AS BR ON BR.STNCODE = U.BRANCHCODE
 WHERE U.ROLECODE <> 'R373'
-  AND COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
+  AND (:granted_only = 0 OR (COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
     + COALESCE(CONVERT(INT, VR.CANCELREC), 0) + COALESCE(CONVERT(INT, VR.DELETEREC), 0)
-    + COALESCE(CONVERT(INT, VR.PRINTREC), 0) > 0
+    + COALESCE(CONVERT(INT, VR.PRINTREC), 0) > 0))
   AND (:employee_id = '' OR CONVERT(NVARCHAR(50), U.EMPLOYEEID) = :employee_id)
   AND (:employee_name = '' OR CHARINDEX(UPPER(:employee_name), UPPER(EMP.EMPNAME)) > 0)
 ORDER BY EMP.EMPNAME, U.USERCODE, VR.MODULENAME, VR.MENUNAME
@@ -169,6 +169,12 @@ def show_employee_rights():
 
         employee_id = employee_name = ""
         with st.form(f"employee_erp_rights_search:{report}"):
+            if by_employee:
+                rights_scope = st.selectbox(
+                    "Rights rows", ("Granted only", "All records"),
+                    index=0 if search_employees else 1,
+                    key=f"employee_rights_row_scope:{search_employees}",
+                )
             if search_employees:
                 id_col, name_col = st.columns(2)
                 employee_id = id_col.text_input("Employee ID", max_chars=50).strip()
@@ -182,7 +188,13 @@ def show_employee_rights():
                 return
 
             query = _EMPLOYEE_QUERY if by_employee else _UNASSIGNED_QUERY
-            params = {"employee_id": employee_id, "employee_name": employee_name} if by_employee else {}
+            params = {}
+            if by_employee:
+                params = {
+                    "employee_id": employee_id,
+                    "employee_name": employee_name,
+                    "granted_only": int(rights_scope == "Granted only"),
+                }
             try:
                 with st.spinner("Loading ERP rights…"), get_engine().connect() as connection:
                     data = _prepare_grid(pd.read_sql_query(query, connection, params=params))
