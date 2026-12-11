@@ -99,16 +99,17 @@ def _filter_grid(data, filters, report):
         if name != "Employee" and name not in data:
             continue
         if name == "Employee":
-            ids = data["Employee ID"].astype(str)
-            names = data["Employee Name"].fillna("").astype(str).str.strip()
-            labels = (names + " (" + ids + ")").where(names.ne(""), ids)
+            ids = data["Employee ID"].astype("string").fillna("").str.strip()
+            names = data["Employee Name"].astype("string").fillna("").str.strip()
+            labels = (names + " (" + ids + ")").where(names.ne("") & ids.ne(""), names + ids)
+            labels = labels.replace("", "(Blank)")
             options = sorted(labels.unique(), key=str.casefold)
         elif name in _PERMISSION_COLUMNS.values():
             values = pd.to_numeric(data[name], errors="coerce").fillna(0)
             labels = values.ne(0).map({True: "Yes", False: "No"})
             options = ["Yes", "No"]
         else:
-            labels = data[name].fillna("").astype(str).str.strip().replace("", "(Blank)")
+            labels = data[name].astype("string").fillna("").str.strip().replace("", "(Blank)")
             options = sorted(labels.unique(), key=str.casefold)
 
         with layout[index % len(layout)]:
