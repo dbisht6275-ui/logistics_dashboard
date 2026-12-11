@@ -30,7 +30,7 @@ from pages.IT.BranchWiseDeliveryTurnover import show_branch_wise_delivery_turnov
 from pages.IT.DeliverySummaryTurnover import show_delivery_summary_turnover
 from pages.IT.BranchWiseBookingTurnover import show_branch_wise_booking_turnover
 from pages.IT.BookingWeightSummaryTurnover import show_booking_weight_summary_turnover
-
+from pages.Home.employee_rights import MENU_LABEL as EMPLOYEE_RIGHTS_MENU, show_employee_rights
 from pages.Accounts.GrCostingHeadWise import show_GrCostingHeadWise
 from pages.Admin.user_management import show_UserManagement
 
