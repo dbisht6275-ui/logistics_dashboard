@@ -1,6 +1,7 @@
 """Streamlit page module for pages/Home/employee_rights.py."""
 
 import logging
+from html import escape
 
 import pandas as pd
 import streamlit as st
@@ -189,6 +190,31 @@ def _csv_bytes(data):
     return export.to_csv(index=False).encode("utf-8-sig")
 
 
+def _colored_counts(labels, group):
+    palette = (
+        ("#173f86", "#e8f0ff"),
+        ("#086353", "#e2f7ef"),
+        ("#63338b", "#f2e9fc"),
+        ("#853a09", "#fff0de"),
+        ("#8d2e54", "#fce8f0"),
+        ("#15576f", "#e0f5fa"),
+    )
+    badges = []
+    for index, label in enumerate(labels):
+        foreground, background = palette[index % len(palette)]
+        badges.append(
+            f'<strong style="color:{foreground};background:{background};'
+            'font-weight:700;padding:.2rem .55rem;border-radius:.35rem;'
+            f'white-space:nowrap">{escape(label)}</strong>'
+        )
+    st.markdown(
+        f'<div role="group" aria-label="{escape(group)}" '
+        'style="display:flex;flex-wrap:wrap;gap:.35rem;font-size:.85rem">'
+        + "".join(badges) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def show_employee_rights():
     """Render the employee ERP rights report inside the authenticated app."""
     role = str(st.session_state.get("role", "")).strip().lower()
@@ -308,18 +334,20 @@ def show_employee_rights():
         st.button("Clear filters", key=f"{result_key}:clear",
                   on_click=_clear_filters, args=(result_key, filters))
 
-    summary = f"{len(visible):,} of {len(data):,} rows"
+    summary = [f"{len(visible):,} of {len(data):,} rows"]
     if by_employee:
-        employees = visible["Employee ID"].nunique()
-        accounts = visible["ERP User Code"].nunique()
-        summary += f" · {employees:,} employees · {accounts:,} ERP user codes"
-    st.caption(summary)
+        summary.extend([
+            f"{visible['Employee ID'].nunique():,} employees",
+            f"{visible['ERP User Code'].nunique():,} ERP user codes",
+        ])
+    _colored_counts(summary, "Result summary")
     if not visible.empty and "Menu Type" in visible:
         menu_types = visible["Menu Type"].astype("string").fillna("").str.strip()
         counts = menu_types.str.upper().replace("", "(Blank)").value_counts()
-        st.caption("Menu type counts · " + " · ".join(
-            f"{menu_type} {count:,}" for menu_type, count in counts.items()
-        ))
+        _colored_counts(
+            [f"{menu_type} {count:,}" for menu_type, count in counts.items()],
+            "Menu type counts",
+        )
 
     if visible.empty:
         st.info("No records match the selected filters.")
