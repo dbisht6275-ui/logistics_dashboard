@@ -10,7 +10,7 @@ from services.database import get_engine
 
 logger = logging.getLogger(__name__)
 MENU_LABEL = "🔐 Employee ERP Rights"
-_RESULT_KEY = "_employee_erp_rights_result_v3"
+_RESULT_KEY = "_employee_erp_rights_result_v4"
 _EMPLOYEE_REPORT = "Employee Rights"
 _UNASSIGNED_REPORT = "Menus Without Rights"
 
@@ -32,7 +32,7 @@ _MENU_COLUMNS = {
 _MENU_FILTERS = ("Module", "Menu Type", "Menu Name")
 _EMPLOYEE_FILTERS = (
     "Employee", "Assigned Role", "Employee Branch", "Department Name", "Resigned",
-    *_MENU_FILTERS, "Rights Status",
+    *_MENU_FILTERS, "Rights Source", "Rights Status",
     *_PERMISSION_COLUMNS.values(),
 )
 _GRANTED = """(
@@ -43,7 +43,10 @@ _GRANTED = """(
 )"""
 
 _EMPLOYEE_QUERY = text(f"""
-SELECT U.USERGROUPCODE AS [User Group],
+SELECT CASE WHEN VR.ROLE_USER_CODE = U.USERCODE THEN 'Direct User'
+            WHEN RR.ROLECODE IS NOT NULL THEN 'Role'
+            ELSE 'Unlinked' END AS [Rights Source],
+       U.USERGROUPCODE AS [User Group],
        BR.STNNAME AS [Employee Branch], U.EMPLOYEEID AS [Employee ID],
        EMP.EMPNAME AS [Employee Name], CONVERT(CHAR(10), EMP.RESIGNDT, 105) AS [Resign Date],
        DPT.DEPTNAME AS [Department Name],
@@ -52,14 +55,15 @@ SELECT U.USERGROUPCODE AS [User Group],
        COALESCE(RR.ROLENAME, URR.ROLENAME) AS [Assigned Role],
        CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
-LEFT JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
+LEFT JOIN USERMAST AS U
+    ON (U.USERCODE = VR.ROLE_USER_CODE OR U.ROLECODE = RR.ROLECODE)
+   AND (U.ROLECODE IS NULL OR U.ROLECODE <> 'R373')
 LEFT JOIN ROLEMAST AS URR ON URR.ROLECODE = U.ROLECODE
 LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
 LEFT JOIN STATIONMAST AS BR ON BR.STNCODE = U.BRANCHCODE
-WHERE (U.ROLECODE IS NULL OR U.ROLECODE <> 'R373')
-  AND (:granted_only = 0 OR (COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
+WHERE (:granted_only = 0 OR (COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
     + COALESCE(CONVERT(INT, VR.CANCELREC), 0) + COALESCE(CONVERT(INT, VR.DELETEREC), 0)
     + COALESCE(CONVERT(INT, VR.PRINTREC), 0) > 0))
   AND (:employee_id = '' OR CONVERT(NVARCHAR(50), U.EMPLOYEEID) = :employee_id)
