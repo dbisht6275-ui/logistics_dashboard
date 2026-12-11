@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import text
 
-from database import get_engine
+from services.database import get_engine
 
 logger = logging.getLogger(__name__)
 MENU_LABEL = "🔐 Employee ERP Rights"
