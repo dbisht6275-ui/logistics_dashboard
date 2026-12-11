@@ -10,7 +10,7 @@ from services.database import get_engine
 
 logger = logging.getLogger(__name__)
 MENU_LABEL = "🔐 Employee ERP Rights"
-_RESULT_KEY = "_employee_erp_rights_result_v2"
+_RESULT_KEY = "_employee_erp_rights_result_v3"
 _EMPLOYEE_REPORT = "Employee Rights"
 _UNASSIGNED_REPORT = "Menus Without Rights"
 
@@ -48,15 +48,17 @@ SELECT U.USERGROUPCODE AS [User Group],
        EMP.EMPNAME AS [Employee Name], CONVERT(CHAR(10), EMP.RESIGNDT, 105) AS [Resign Date],
        DPT.DEPTNAME AS [Department Name],
        U.USERCODE AS [ERP User Code], U.USERNAME AS [ERP Username],
-       U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role],
+       COALESCE(RR.ROLECODE, U.ROLECODE) AS [Assigned Role Code],
+       COALESCE(RR.ROLENAME, URR.ROLENAME) AS [Assigned Role],
        CASE WHEN {_GRANTED} THEN 'Granted' ELSE 'No rights' END AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
-INNER JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
+LEFT JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
+LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS URR ON URR.ROLECODE = U.ROLECODE
 LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
 LEFT JOIN STATIONMAST AS BR ON BR.STNCODE = U.BRANCHCODE
-WHERE U.ROLECODE <> 'R373'
+WHERE (U.ROLECODE IS NULL OR U.ROLECODE <> 'R373')
   AND (:granted_only = 0 OR (COALESCE(CONVERT(INT, VR.ADDREC), 0) + COALESCE(CONVERT(INT, VR.UPDATEREC), 0)
     + COALESCE(CONVERT(INT, VR.CANCELREC), 0) + COALESCE(CONVERT(INT, VR.DELETEREC), 0)
     + COALESCE(CONVERT(INT, VR.PRINTREC), 0) > 0))
@@ -103,7 +105,7 @@ def _filter_grid(data, filters, report):
             ids = data["Employee ID"].astype("string").fillna("").str.strip()
             names = data["Employee Name"].astype("string").fillna("").str.strip()
             labels = (names + " (" + ids + ")").where(names.ne("") & ids.ne(""), names + ids)
-            labels = labels.replace("", "(Blank)")
+            labels = labels.replace("", "(No employee)")
             options = sorted(labels.unique(), key=str.casefold)
         elif name == "Resigned":
             labels = data["Resign Date"].notna().map({True: "Y", False: "N"})
