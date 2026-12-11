@@ -10,7 +10,7 @@ from services.database import get_engine
 
 logger = logging.getLogger(__name__)
 MENU_LABEL = "🔐 Employee ERP Rights"
-_RESULT_KEY = "_employee_erp_rights_result"
+_RESULT_KEY = "_employee_erp_rights_result_v2"
 _EMPLOYEE_REPORT = "Employee Rights"
 _UNASSIGNED_REPORT = "Menus Without Rights"
 
@@ -31,7 +31,8 @@ _MENU_COLUMNS = {
 }
 _MENU_FILTERS = ("Module", "Menu Type", "Menu Name")
 _EMPLOYEE_FILTERS = (
-    "Employee", "Assigned Role", "Employee Branch", "Department Name", *_MENU_FILTERS,
+    "Employee", "Assigned Role", "Employee Branch", "Department Name", "Resigned",
+    *_MENU_FILTERS,
     *_PERMISSION_COLUMNS.values(),
 )
 _GRANTED = """(
@@ -42,15 +43,15 @@ _GRANTED = """(
 )"""
 
 _EMPLOYEE_QUERY = text("""
-SELECT RR.ROLENAME AS [Matched Role], U.USERGROUPCODE AS [User Group],
+SELECT U.USERGROUPCODE AS [User Group],
        BR.STNNAME AS [Employee Branch], U.EMPLOYEEID AS [Employee ID],
-       EMP.EMPNAME AS [Employee Name], DPT.DEPTNAME AS [Department Name],
+       EMP.EMPNAME AS [Employee Name], CONVERT(CHAR(10), EMP.RESIGNDT, 105) AS [Resign Date],
+       DPT.DEPTNAME AS [Department Name],
        U.USERCODE AS [ERP User Code], U.USERNAME AS [ERP Username],
        U.ROLECODE AS [Assigned Role Code], URR.ROLENAME AS [Assigned Role],
        'Granted' AS [Rights Status], VR.*
 FROM VIEWRIGHTS AS VR
 INNER JOIN USERMAST AS U ON U.USERCODE = VR.ROLE_USER_CODE
-LEFT JOIN ROLEMAST AS RR ON RR.ROLECODE = VR.ROLE_USER_CODE
 LEFT JOIN ROLEMAST AS URR ON URR.ROLECODE = U.ROLECODE
 LEFT JOIN EMPLOYEEMAST AS EMP ON EMP.EMPLOYEEID = U.EMPLOYEEID
 LEFT JOIN DEPARTMENTMAST AS DPT ON DPT.DEPTID = EMP.DEPTID
@@ -96,7 +97,7 @@ def _filter_grid(data, filters, report):
     visible = data
     layout = st.columns(3)
     for index, name in enumerate(filters):
-        if name != "Employee" and name not in data:
+        if name not in ("Employee", "Resigned") and name not in data:
             continue
         if name == "Employee":
             ids = data["Employee ID"].astype("string").fillna("").str.strip()
@@ -104,6 +105,9 @@ def _filter_grid(data, filters, report):
             labels = (names + " (" + ids + ")").where(names.ne("") & ids.ne(""), names + ids)
             labels = labels.replace("", "(Blank)")
             options = sorted(labels.unique(), key=str.casefold)
+        elif name == "Resigned":
+            labels = data["Resign Date"].notna().map({True: "Y", False: "N"})
+            options = ["Y", "N"]
         elif name in _PERMISSION_COLUMNS.values():
             values = pd.to_numeric(data[name], errors="coerce").fillna(0)
             labels = values.ne(0).map({True: "Yes", False: "No"})
